@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Edit the venue: fixtures, groups, profiles and DMX addresses. Works on a copy until "Done".
+/// Edit the venue: bars, fixtures in cable order, profiles and DMX addresses. Works on a copy until "Done".
 struct VenueEditor: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -11,7 +11,8 @@ struct VenueEditor: View {
     // "Add fixtures" row
     @State private var addCount = 1
     @State private var addProfile = "drgbw5"
-    @State private var addGroup = ""
+    @State private var addRow = ""
+    @State private var newRowName = ""
     @State private var addName = "Slimpar"
 
     @State private var newVenueName = ""
@@ -46,26 +47,32 @@ struct VenueEditor: View {
                 }
             }
 
-            // Header
-            HStack(spacing: 8) {
-                Text("#").frame(width: 50, alignment: .leading)
-                Text(T("Name", "Naam")).frame(width: 150, alignment: .leading)
-                Text(T("Group", "Groep")).frame(width: 130, alignment: .leading)
-                Text(T("Type / DMX mode", "Type / DMX-modus")).frame(width: 250, alignment: .leading)
-                Text(T("Address", "Adres")).frame(width: 70, alignment: .leading)
-                Text(T("Channels", "Kanalen")).frame(width: 80, alignment: .leading)
-                Spacer()
-            }
-            .font(.system(size: 11)).foregroundStyle(Theme.muted)
-
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(draft.fixtures) { item in
-                        row(binding(item.id))
+            HStack(alignment: .top, spacing: 20) {
+                rowsPanel.frame(width: 260)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(T("Lights in cable order — the first one is plugged into the ENTTEC",
+                           "Lampen in kabelvolgorde — de eerste hangt aan de ENTTEC"))
+                        .font(.system(size: 12, weight: .semibold))
+                    HStack(spacing: 8) {
+                        Text("#").frame(width: 50, alignment: .leading)
+                        Text(T("Name", "Naam")).frame(width: 130, alignment: .leading)
+                        Text(T("Bar", "Balk")).frame(width: 120, alignment: .leading)
+                        Text(T("Type / DMX mode", "Type / DMX-modus")).frame(width: 190, alignment: .leading)
+                        Text(T("Address", "Adres")).frame(width: 60, alignment: .leading)
+                        Text(T("Channels", "Kanalen")).frame(width: 70, alignment: .leading)
+                        Spacer()
+                    }
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(Array(draft.fixtures.enumerated()), id: \.element.id) { i, item in
+                                row(binding(item.id), index: i)
+                            }
+                        }
                     }
                 }
             }
-            .frame(minHeight: 260)
+            .frame(minHeight: 280)
 
             // Add row
             HStack(spacing: 8) {
@@ -73,14 +80,19 @@ struct VenueEditor: View {
                 Stepper(value: $addCount, in: 1...64) { Text("\(addCount) ×") }
                     .frame(width: 90)
                 TextField(T("Name", "Naam"), text: $addName).textFieldStyle(.roundedBorder).frame(width: 130)
-                TextField(T("Group (e.g. Front truss)", "Groep (bv. Voortruss)"), text: $addGroup)
-                    .textFieldStyle(.roundedBorder).frame(width: 170)
+                Text(T("on", "op")).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                Picker("", selection: $addRow) {
+                    ForEach(draft.rows, id: \.self) { r in Text(r).tag(r) }
+                }
+                .labelsHidden().frame(width: 150)
+                .disabled(draft.rows.isEmpty)
                 Picker("", selection: $addProfile) {
                     ForEach(Profile.all) { p in Text(p.name).tag(p.id) }
                 }
                 .labelsHidden().frame(width: 250)
                 Button(T("Add", "Toevoegen")) { addFixtures() }
                     .buttonStyle(PillButtonStyle(prominent: true))
+                    .disabled(draft.rows.isEmpty)
             }
             Text(T("New fixtures get the next free numbers and addresses. Change them afterwards to match how the lights are set.",
                    "Nieuwe toestellen krijgen de volgende vrije nummers en adressen. Pas ze daarna aan zoals de lampen ingesteld staan."))
@@ -94,7 +106,7 @@ struct VenueEditor: View {
                 Button(T("Cancel", "Annuleren")) { dismiss() }
                     .buttonStyle(PillButtonStyle())
                 Button(T("Done", "Klaar")) {
-                    draft.fixtures.sort { $0.number < $1.number }
+                    draft.normaliseRows()
                     model.updateVenue(draft)
                     dismiss()
                 }
@@ -103,10 +115,12 @@ struct VenueEditor: View {
             }
         }
         .padding(24)
-        .frame(width: 960, height: 640)
+        .frame(width: 1060, height: 680)
         .background(Theme.panel)
         .onAppear {
             if !loaded, let v = model.venue { draft = v; loaded = true }
+            if draft.rows.isEmpty { draft.rows = [T("Bar 1", "Balk 1")] }
+            addRow = draft.rows.first ?? ""
         }
         .alert(T("New venue", "Nieuwe zaal"), isPresented: $askNewVenue) {
             TextField(T("Name", "Naam"), text: $newVenueName)
@@ -115,6 +129,8 @@ struct VenueEditor: View {
                 model.addVenue(named: newVenueName.isEmpty ? T("New venue", "Nieuwe zaal") : newVenueName)
                 model.selectVenue(model.venue!.id)
                 if let v = model.venue { draft = v }
+                if draft.rows.isEmpty { draft.rows = [T("Bar 1", "Balk 1")] }
+                addRow = draft.rows.first ?? ""
             }
             Button(T("Cancel", "Annuleren"), role: .cancel) {}
         }
@@ -133,39 +149,130 @@ struct VenueEditor: View {
 
     private func binding(_ id: UUID) -> Binding<Fixture> {
         Binding(
-            get: { draft.fixtures.first { $0.id == id } ?? Fixture(number: 0, name: "", group: "", profileID: "dim1", address: 1) },
+            get: { draft.fixtures.first { $0.id == id } ?? Fixture(number: 0, name: "", row: "", profileID: "dim1", address: 1) },
             set: { new in
                 if let i = draft.fixtures.firstIndex(where: { $0.id == id }) { draft.fixtures[i] = new }
             }
         )
     }
 
-    private func row(_ f: Binding<Fixture>) -> some View {
+    private func row(_ f: Binding<Fixture>, index: Int) -> some View {
         let id = f.wrappedValue.id
         return HStack(spacing: 8) {
             TextField("", value: f.number, format: .number)
                 .textFieldStyle(.roundedBorder).frame(width: 50)
             TextField("", text: f.name)
-                .textFieldStyle(.roundedBorder).frame(width: 150)
-            TextField("", text: f.group)
                 .textFieldStyle(.roundedBorder).frame(width: 130)
+            Picker("", selection: f.row) {
+                ForEach(draft.rows, id: \.self) { r in Text(r).tag(r) }
+            }
+            .labelsHidden().frame(width: 120)
             Picker("", selection: f.profileID) {
                 ForEach(Profile.all) { p in Text(p.name).tag(p.id) }
             }
-            .labelsHidden().frame(width: 250)
+            .labelsHidden().frame(width: 190)
             TextField("", value: f.address, format: .number)
-                .textFieldStyle(.roundedBorder).frame(width: 70)
+                .textFieldStyle(.roundedBorder).frame(width: 60)
             Text("\(f.wrappedValue.address)–\(f.wrappedValue.lastAddress)")
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Theme.muted)
-                .frame(width: 80, alignment: .leading)
-            Button {
-                DispatchQueue.main.async { draft.fixtures.removeAll { $0.id == id } }
-            } label: { Image(systemName: "trash") }
-                .buttonStyle(.plain).foregroundStyle(Theme.muted)
-                .help(T("Remove", "Verwijderen"))
+                .frame(width: 70, alignment: .leading)
+            HStack(spacing: 8) {
+                Button { moveFixture(id, by: -1) } label: { Image(systemName: "chevron.up") }
+                    .disabled(index == 0)
+                    .help(T("Earlier on the cable", "Eerder op de kabel"))
+                Button { moveFixture(id, by: 1) } label: { Image(systemName: "chevron.down") }
+                    .disabled(index == draft.fixtures.count - 1)
+                    .help(T("Later on the cable", "Later op de kabel"))
+                Button {
+                    DispatchQueue.main.async { draft.fixtures.removeAll { $0.id == id } }
+                } label: { Image(systemName: "trash") }
+                    .help(T("Remove", "Verwijderen"))
+            }
+            .buttonStyle(.plain).foregroundStyle(Theme.muted)
             Spacer()
         }
+    }
+
+    private func moveFixture(_ id: UUID, by offset: Int) {
+        guard let i = draft.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + offset
+        guard j >= 0, j < draft.fixtures.count else { return }
+        draft.fixtures.swapAt(i, j)
+    }
+
+    // MARK: Bars
+
+    private var rowsPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(T("Bars, nearest to the computer first", "Balken, dichtst bij de computer eerst"))
+                .font(.system(size: 12, weight: .semibold))
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(Array(draft.rows.enumerated()), id: \.offset) { i, name in
+                        HStack(spacing: 6) {
+                            TextField("", text: Binding(get: { name }, set: { renameRow(at: i, to: $0) }))
+                                .textFieldStyle(.roundedBorder)
+                            Button { toggleDirection(name) } label: {
+                                Image(systemName: draft.reversedRows.contains(name) ? "arrow.left" : "arrow.right")
+                            }
+                            .help(T("Direction the cable runs on this bar, seen from the computer",
+                                    "Richting van de kabel op deze balk, gezien vanaf de computer"))
+                            Button { moveRow(i, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(i == 0)
+                            Button { moveRow(i, by: 1) } label: { Image(systemName: "chevron.down") }.disabled(i == draft.rows.count - 1)
+                            Button { deleteRow(i) } label: { Image(systemName: "trash") }
+                                .disabled(draft.fixtures.contains { $0.row == name } || draft.rows.count < 2)
+                                .help(T("Only empty bars can be removed", "Enkel lege balken kunnen weg"))
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                TextField(T("New bar", "Nieuwe balk"), text: $newRowName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addRowNamed)
+                Button(T("Add", "Toevoegen"), action: addRowNamed)
+                    .buttonStyle(PillButtonStyle())
+            }
+        }
+    }
+
+    private func addRowNamed() {
+        var name = newRowName.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { name = T("Bar \(draft.rows.count + 1)", "Balk \(draft.rows.count + 1)") }
+        guard !draft.rows.contains(name) else { return }
+        draft.rows.append(name)
+        addRow = name
+        newRowName = ""
+    }
+
+    private func renameRow(at i: Int, to new: String) {
+        guard i < draft.rows.count else { return }
+        let old = draft.rows[i]
+        guard !new.isEmpty, new != old, !draft.rows.contains(new) else { return }
+        draft.rows[i] = new
+        for k in draft.fixtures.indices where draft.fixtures[k].row == old { draft.fixtures[k].row = new }
+        if let r = draft.reversedRows.firstIndex(of: old) { draft.reversedRows[r] = new }
+        if addRow == old { addRow = new }
+    }
+
+    private func toggleDirection(_ name: String) {
+        if let i = draft.reversedRows.firstIndex(of: name) { draft.reversedRows.remove(at: i) }
+        else { draft.reversedRows.append(name) }
+    }
+
+    private func moveRow(_ i: Int, by offset: Int) {
+        let j = i + offset
+        guard j >= 0, j < draft.rows.count else { return }
+        draft.rows.swapAt(i, j)
+    }
+
+    private func deleteRow(_ i: Int) {
+        guard i < draft.rows.count else { return }
+        let name = draft.rows.remove(at: i)
+        draft.reversedRows.removeAll { $0 == name }
+        if addRow == name { addRow = draft.rows.first ?? "" }
     }
 
     private func addFixtures() {
@@ -174,7 +281,7 @@ struct VenueEditor: View {
         var address = (draft.fixtures.map { $0.lastAddress }.max() ?? 0) + 1
         for _ in 0..<addCount {
             let name = addName.isEmpty ? "\(number)" : "\(addName) \(number)"
-            draft.fixtures.append(Fixture(number: number, name: name, group: addGroup, profileID: profile.id, address: address))
+            draft.fixtures.append(Fixture(number: number, name: name, row: addRow.isEmpty ? (draft.rows.first ?? "") : addRow, profileID: profile.id, address: address))
             number += 1
             address += profile.footprint
         }

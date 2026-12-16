@@ -75,32 +75,88 @@ struct Profile: Identifiable, Hashable {
 
 // MARK: - Venue (stays on this Mac)
 
+/// One light. The order of `Venue.fixtures` is the order of the DMX cable.
 struct Fixture: Codable, Identifiable, Equatable {
     var id = UUID()
     var number: Int
     var name: String
-    var group: String
+    var row: String          // which bar it hangs on
     var profileID: String
-    var address: Int  // 1...512
+    var address: Int         // 1...512
 
     var profile: Profile { Profile.find(profileID) }
     var lastAddress: Int { address + profile.footprint - 1 }
+    var addressText: String { String(format: "%03d", address) }
+
+    init(number: Int, name: String, row: String, profileID: String, address: Int) {
+        self.number = number
+        self.name = name
+        self.row = row
+        self.profileID = profileID
+        self.address = address
+    }
+
+    enum CodingKeys: String, CodingKey { case id, number, name, row, group, profileID, address }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        number = try c.decodeIfPresent(Int.self, forKey: .number) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        // 0.1 called the row "group"
+        row = try c.decodeIfPresent(String.self, forKey: .row)
+            ?? c.decodeIfPresent(String.self, forKey: .group) ?? ""
+        profileID = try c.decodeIfPresent(String.self, forKey: .profileID) ?? "drgbw5"
+        address = try c.decodeIfPresent(Int.self, forKey: .address) ?? 1
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(number, forKey: .number)
+        try c.encode(name, forKey: .name)
+        try c.encode(row, forKey: .row)
+        try c.encode(profileID, forKey: .profileID)
+        try c.encode(address, forKey: .address)
+    }
 }
 
 struct Venue: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
+    /// Bars as seen from the computer, nearest first.
+    var rows: [String] = []
+    /// Bars where the cable runs right to left (seen from the computer).
+    var reversedRows: [String] = []
+    /// In cable order: from the ENTTEC outwards.
     var fixtures: [Fixture] = []
 
-    var groups: [String] {
-        var seen: [String] = []
-        for f in fixtures.sorted(by: { $0.number < $1.number }) where !seen.contains(f.group) {
-            seen.append(f.group)
-        }
-        return seen
+    init(name: String) { self.name = name }
+
+    enum CodingKeys: String, CodingKey { case id, name, rows, reversedRows, fixtures }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        fixtures = try c.decodeIfPresent([Fixture].self, forKey: .fixtures) ?? []
+        rows = try c.decodeIfPresent([String].self, forKey: .rows) ?? []
+        reversedRows = try c.decodeIfPresent([String].self, forKey: .reversedRows) ?? []
+        normaliseRows()
     }
 
-    func fixture(_ id: UUID) -> Fixture? { fixtures.first { $0.id == id } }
+    /// Every fixture's row exists in `rows`; empty rows names become "Bar".
+    mutating func normaliseRows() {
+        for i in fixtures.indices where fixtures[i].row.trimmingCharacters(in: .whitespaces).isEmpty {
+            fixtures[i].row = rows.first ?? T("Bar 1", "Balk 1")
+        }
+        for f in fixtures where !rows.contains(f.row) { rows.append(f.row) }
+    }
+
+    func fixture(number: Int) -> Fixture? { fixtures.first { $0.number == number } }
+
+    /// Fixtures on one bar, left to right (= the order they are met along the cable on that bar).
+    func fixtures(inRow row: String) -> [Fixture] { fixtures.filter { $0.row == row } }
 
     /// Plain-language problems with the patch.
     var patchProblems: [String] {
@@ -132,20 +188,74 @@ struct Venue: Codable, Identifiable, Equatable {
     }
 }
 
-// MARK: - Show file (one per event)
+// MARK: - Show (one per event, a package with the audio inside)
 
 struct Column: Codable, Equatable {
-    var name: String
     var colour: RGB = .white
-    var fade: Double = 2          // seconds, 0...20
+    var fade: Double = 0          // seconds, 0...20 (0 = instant)
     var fixtures: [Int] = []      // fixture numbers in the venue
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey { case colour, fade, fixtures }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        colour = try c.decodeIfPresent(RGB.self, forKey: .colour) ?? .white
+        fade = try c.decodeIfPresent(Double.self, forKey: .fade) ?? 0
+        fixtures = try c.decodeIfPresent([Int].self, forKey: .fixtures) ?? []
+    }
+}
+
+enum CueKind: String, Codable { case file, silence }
+
+struct Cue: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var kind: CueKind
+    var name: String
+    var fileName: String = ""        // inside the show's Audio folder
+    var duration: Double = 0         // seconds (file length, or the silence fade)
+    var loop = false
+    var stopOnNextGO = false
+
+    static func silence(_ seconds: Double = 3) -> Cue {
+        Cue(kind: .silence, name: T("Silence", "Stilte"), duration: seconds)
+    }
 }
 
 struct Show: Codable, Equatable {
-    var version = 1
+    var version = 2
     var venueID: UUID?
     var venueName: String = ""
-    var columns: [Column] = (1...4).map { Column(name: T("Column \($0)", "Kolom \($0)")) }
+    var columns: [Column] = (1...4).map { _ in Column() }
+    var cues: [Cue] = []
+    var stopFade: Double = 1.0       // Esc / STOP fade, seconds
+    var audioDevice: String?         // CoreAudio device UID, nil = system default
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey { case version, venueID, venueName, columns, cues, stopFade, audioDevice }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        venueID = try c.decodeIfPresent(UUID.self, forKey: .venueID)
+        venueName = try c.decodeIfPresent(String.self, forKey: .venueName) ?? ""
+        columns = try c.decodeIfPresent([Column].self, forKey: .columns) ?? []
+        while columns.count < 4 { columns.append(Column()) }
+        if columns.count > 4 { columns = Array(columns.prefix(4)) }
+        cues = try c.decodeIfPresent([Cue].self, forKey: .cues) ?? []
+        stopFade = try c.decodeIfPresent(Double.self, forKey: .stopFade) ?? 1.0
+        audioDevice = try c.decodeIfPresent(String.self, forKey: .audioDevice)
+    }
+}
+
+/// Show + its venue in one file, for a headless player (Raspberry Pi) later.
+struct PlayerExport: Codable {
+    var format = "lumen-player"
+    var version = 1
+    var show: Show
+    var venue: Venue
 }
 
 // MARK: - Helpers
@@ -187,8 +297,8 @@ enum NumberRange {
 enum ColourCheck {
     static func suggestion(for c: RGB) -> (name: String, colour: RGB)? {
         let (h, s, v) = c.hsb
-        if v >= 0.75 { return nil }                      // bright enough: fine
-        if s < 0.2 {                                      // grey / black
+        if v >= 0.75 { return nil }
+        if s < 0.2 {
             return (T("Grey and black can't be made with light. Closest: white — lower the dimmer for less light.",
                       "Grijs en zwart kan je niet maken met licht. Dichtstbij: wit — zet de dimmer lager voor minder licht."),
                     .white)
@@ -200,4 +310,9 @@ enum ColourCheck {
                   "\(what) kan je niet maken met licht: het ziet eruit als de felle versie. Gebruik die en zet de dimmer lager."),
                 fixed)
     }
+}
+
+func formatTime(_ seconds: Double) -> String {
+    let s = max(0, Int(seconds.rounded(.up)))
+    return "\(s / 60):" + String(format: "%02d", s % 60)
 }

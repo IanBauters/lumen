@@ -30,7 +30,7 @@ lipo -create "${ARM_BIN}" "${INTEL_BIN}" -output "${BUNDLE}/Contents/MacOS/${APP
 cp Resources/Info.plist "${BUNDLE}/Contents/Info.plist"
 if [[ -f Resources/AppIcon.icns ]]; then
     cp Resources/AppIcon.icns "${BUNDLE}/Contents/Resources/AppIcon.icns"
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${BUNDLE}/Contents/Info.plist" 2>/dev/null || true
+
 fi
 
 echo "> Signing (ad-hoc, for this Mac)..."

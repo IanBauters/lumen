@@ -28,6 +28,8 @@ struct ColourWarning: Identifiable {
     let suggestion: RGB
 }
 
+enum Page: String { case show, lights, audio }
+
 final class AppModel: ObservableObject {
     static let shared = AppModel()
 
@@ -37,6 +39,9 @@ final class AppModel: ObservableObject {
     }
     @Published var openLastAtStartup: Bool = UserDefaults.standard.object(forKey: "openLast") as? Bool ?? true {
         didSet { UserDefaults.standard.set(openLastAtStartup, forKey: "openLast") }
+    }
+    @Published var pulseInRoom: Bool = UserDefaults.standard.object(forKey: "pulseInRoom") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(pulseInRoom, forKey: "pulseInRoom") }
     }
 
     // Venues (on this Mac)
@@ -50,9 +55,12 @@ final class AppModel: ObservableObject {
     @Published var showURL: URL?
     @Published var recents: [URL] = []
     @Published var venueMismatch: String?
+    @Published var message: String?
 
     // UI state
-    @Published var editMode = false
+    @Published var page: Page = .show {
+        didSet { if page != .lights { ColourPanelHelper.shared.close() } }
+    }
     @Published var selectedColumn = 0
     @Published var blackout = false
     @Published var colourWarning: ColourWarning?
@@ -68,11 +76,16 @@ final class AppModel: ObservableObject {
 
     // Live
     @Published var live: [LiveColumn] = Array(repeating: LiveColumn(), count: 4)
+    @Published var activeCues: [ActiveCue] = []
+    @Published var nextCue = 0
+    @Published var clock = Date()          // ticks so countdowns redraw
 
     private let dmx = DMXOutput()
     private let midi = MIDIController()
+    let audio = AudioPlayback()
     private var timer: Timer?
     private var lastTick = Date()
+    private var lastClockPublish = Date.distantPast
     private var lastColourPerFixture: [Int: RGB] = [:]
     private var lastLEDs: [RGB] = []
     private var lastLEDSend = Date.distantPast
@@ -81,6 +94,8 @@ final class AppModel: ObservableObject {
     var venue: Venue? {
         venues.first { $0.id == selectedVenueID } ?? venues.first
     }
+
+    var editing: Bool { page == .lights }
 
     // MARK: - Start
 
@@ -112,6 +127,10 @@ final class AppModel: ObservableObject {
         }
         midi.onMessage = { [weak self] b, v in self?.handleMIDI(b, v) }
         midi.start()
+        audio.onChange = { [weak self] in
+            guard let self else { return }
+            self.activeCues = self.audio.active
+        }
         dmx.connectIfNeeded()
 
         let t = Timer(timeInterval: 1.0 / 40.0, repeats: true) { [weak self] _ in self?.tick() }
@@ -126,6 +145,7 @@ final class AppModel: ObservableObject {
     func stop() {
         flushAutosave()
         timer?.invalidate()
+        audio.hardStop()
         dmx.sendAndWait([UInt8](repeating: 0, count: 512))
         dmx.shutdown()
     }
@@ -148,7 +168,9 @@ final class AppModel: ObservableObject {
             venues = list
         }
         if venues.isEmpty {
-            venues = [Venue(name: T("My venue", "Mijn zaal"))]
+            var v = Venue(name: T("My venue", "Mijn zaal"))
+            v.rows = [T("Front truss", "Voortruss")]
+            venues = [v]
         }
         loadingVenues = false
         saveVenues()
@@ -162,13 +184,16 @@ final class AppModel: ObservableObject {
     }
 
     func addVenue(named name: String) {
-        let v = Venue(name: name)
+        var v = Venue(name: name)
+        v.rows = [T("Front truss", "Voortruss")]
         venues.append(v)
         selectedVenueID = v.id
     }
 
     func updateVenue(_ v: Venue) {
-        if let i = venues.firstIndex(where: { $0.id == v.id }) { venues[i] = v }
+        var copy = v
+        copy.normaliseRows()
+        if let i = venues.firstIndex(where: { $0.id == v.id }) { venues[i] = copy }
     }
 
     func deleteVenue(_ id: UUID) {
@@ -187,9 +212,11 @@ final class AppModel: ObservableObject {
         lastColourPerFixture = [:]
     }
 
-    // MARK: - Show files
+    // MARK: - Show files (a .lumen package: show.json + Audio folder)
 
-    static let showType = UTType(filenameExtension: "lumen") ?? .json
+    static let showType = UTType(filenameExtension: "lumen", conformingTo: .package) ?? .package
+
+    var audioFolder: URL? { showURL?.appendingPathComponent("Audio", isDirectory: true) }
 
     func newShow() {
         let panel = NSSavePanel()
@@ -200,27 +227,63 @@ final class AppModel: ObservableObject {
         var s = Show()
         s.venueID = venue?.id
         s.venueName = venue?.name ?? ""
-        write(s, to: url)
+        let fm = FileManager.default
+        try? fm.removeItem(at: url)
+        do {
+            try fm.createDirectory(at: url.appendingPathComponent("Audio", isDirectory: true), withIntermediateDirectories: true)
+        } catch {
+            message = T("Couldn't create the show: \(error.localizedDescription)", "Kon de show niet maken: \(error.localizedDescription)")
+            return
+        }
+        writeShow(s, to: url)
         load(s, from: url)
-        editMode = true
+        page = .lights
     }
 
     func chooseShow() {
         let panel = NSOpenPanel()
         panel.title = T("Open show", "Show openen")
-        panel.allowedContentTypes = [AppModel.showType, .json]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.treatsFilePackagesAsDirectories = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard url.pathExtension.lowercased() == "lumen" else {
+            message = T("That isn't a Lumen show (.lumen).", "Dat is geen Lumen-show (.lumen).")
+            return
+        }
         openShow(url)
     }
 
     func openShow(_ url: URL) {
-        guard let data = try? Data(contentsOf: url),
-              let s = try? JSONDecoder().decode(Show.self, from: data) else {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
             recents.removeAll { $0 == url }
             saveRecents()
             return
         }
+        let jsonURL = isDir.boolValue ? url.appendingPathComponent("show.json") : url
+        guard let data = try? Data(contentsOf: jsonURL),
+              let s = try? JSONDecoder().decode(Show.self, from: data) else {
+            message = T("This show can't be read.", "Deze show kan niet gelezen worden.")
+            return
+        }
+        if !isDir.boolValue {
+            // A 0.1 show (one file): turn it into a package with an Audio folder.
+            let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).converting")
+            do {
+                try? fm.removeItem(at: tmp)
+                try fm.createDirectory(at: tmp.appendingPathComponent("Audio", isDirectory: true), withIntermediateDirectories: true)
+                try data.write(to: tmp.appendingPathComponent("show.json"))
+                try fm.removeItem(at: url)
+                try fm.moveItem(at: tmp, to: url)
+            } catch {
+                message = T("Couldn't update this show to the new format.", "Kon deze show niet omzetten naar het nieuwe formaat.")
+                return
+            }
+        }
+        try? fm.createDirectory(at: url.appendingPathComponent("Audio", isDirectory: true), withIntermediateDirectories: true)
         load(s, from: url)
         if let wanted = s.venueID, wanted != venue?.id {
             let name = venues.first(where: { $0.id == wanted })?.name ?? s.venueName
@@ -230,11 +293,13 @@ final class AppModel: ObservableObject {
 
     private func load(_ s: Show, from url: URL) {
         flushAutosave()
+        audio.hardStop()
         showURL = url
         show = s
-        editMode = false
+        page = .show
         selectedColumn = 0
         colourWarning = nil
+        nextCue = 0
         live = Array(repeating: LiveColumn(), count: 4)
         for c in 0..<4 {
             live[c].colour = s.columns[c].colour
@@ -250,9 +315,10 @@ final class AppModel: ObservableObject {
 
     func closeShow() {
         flushAutosave()
+        audio.hardStop()
         show = nil
         showURL = nil
-        editMode = false
+        page = .show
         live = Array(repeating: LiveColumn(), count: 4)
     }
 
@@ -260,16 +326,16 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(recents.map { $0.path }, forKey: "recents")
     }
 
-    private func write(_ s: Show, to url: URL) {
+    private func writeShow(_ s: Show, to url: URL) {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(s) { try? data.write(to: url, options: .atomic) }
+        if let data = try? enc.encode(s) { try? data.write(to: url.appendingPathComponent("show.json"), options: .atomic) }
     }
 
     private func scheduleAutosave() {
         autosaveWork?.cancel()
         guard let s = show, let url = showURL else { return }
-        let work = DispatchWorkItem { [weak self] in self?.write(s, to: url) }
+        let work = DispatchWorkItem { [weak self] in self?.writeShow(s, to: url) }
         autosaveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
@@ -277,6 +343,20 @@ final class AppModel: ObservableObject {
     private func flushAutosave() {
         if let w = autosaveWork, !w.isCancelled { w.perform(); w.cancel() }
         autosaveWork = nil
+    }
+
+    /// Show + venue in one file for a headless player (Raspberry Pi) later.
+    func exportForPlayer() {
+        guard let s = show, let v = venue else { return }
+        let panel = NSSavePanel()
+        panel.title = T("Export for player", "Exporteren voor speler")
+        panel.nameFieldStringValue = (showURL?.deletingPathExtension().lastPathComponent ?? "Show") + ".lumenplayer"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(PlayerExport(show: s, venue: v)) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     // MARK: - Editing columns
@@ -297,9 +377,96 @@ final class AppModel: ObservableObject {
         show!.columns[c].fixtures = Array(Set(numbers)).sorted()
     }
 
-    func rename(_ c: Int, _ name: String) {
+    func toggleFixture(_ c: Int, _ number: Int) {
+        guard let s = show else { return }
+        var list = s.columns[c].fixtures
+        if let i = list.firstIndex(of: number) { list.remove(at: i) } else { list.append(number) }
+        setFixtures(c, list)
+    }
+
+    // MARK: - Audio cues
+
+    func addAudioFiles() {
+        guard show != nil, let folder = audioFolder else { return }
+        let panel = NSOpenPanel()
+        panel.title = T("Add audio files", "Audiobestanden toevoegen")
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.audio]
+        guard panel.runModal() == .OK else { return }
+        addAudioFiles(panel.urls, into: folder)
+    }
+
+    func addAudioFiles(_ urls: [URL], into folder: URL? = nil) {
+        guard show != nil, let folder = folder ?? audioFolder else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for src in urls {
+            var dest = folder.appendingPathComponent(src.lastPathComponent)
+            var n = 2
+            while fm.fileExists(atPath: dest.path) {
+                dest = folder.appendingPathComponent("\(src.deletingPathExtension().lastPathComponent) \(n).\(src.pathExtension)")
+                n += 1
+            }
+            do { try fm.copyItem(at: src, to: dest) } catch {
+                message = T("Couldn't copy \(src.lastPathComponent).", "Kon \(src.lastPathComponent) niet kopiëren.")
+                continue
+            }
+            let cue = Cue(kind: .file, name: src.deletingPathExtension().lastPathComponent,
+                          fileName: dest.lastPathComponent, duration: AudioPlayback.duration(of: dest))
+            show!.cues.append(cue)
+        }
+    }
+
+    func addSilence() {
         guard show != nil else { return }
-        show!.columns[c].name = name
+        show!.cues.append(.silence(3))
+    }
+
+    func deleteCue(_ id: UUID) {
+        guard var s = show, let i = s.cues.firstIndex(where: { $0.id == id }) else { return }
+        let removed = s.cues.remove(at: i)
+        if removed.kind == .file, !removed.fileName.isEmpty,
+           !s.cues.contains(where: { $0.fileName == removed.fileName }), let folder = audioFolder {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(removed.fileName))
+        }
+        if nextCue > i { nextCue -= 1 }
+        show = s
+    }
+
+    func moveCue(_ id: UUID, by offset: Int) {
+        guard var s = show, let i = s.cues.firstIndex(where: { $0.id == id }) else { return }
+        let j = i + offset
+        guard j >= 0 && j < s.cues.count else { return }
+        s.cues.swapAt(i, j)
+        show = s
+    }
+
+    func updateCue(_ cue: Cue) {
+        guard var s = show, let i = s.cues.firstIndex(where: { $0.id == cue.id }) else { return }
+        s.cues[i] = cue
+        show = s
+    }
+
+    func go() {
+        guard let s = show, nextCue < s.cues.count else { return }
+        let cue = s.cues[nextCue]
+        let url = cue.kind == .file ? audioFolder?.appendingPathComponent(cue.fileName) : nil
+        audio.go(cue, number: nextCue + 1, fileURL: url, stopFade: s.stopFade, device: s.audioDevice)
+        nextCue += 1
+    }
+
+    func stopAudio() {
+        audio.stopAll(fade: show?.stopFade ?? 1)
+    }
+
+    func stopCue(_ id: UUID) {
+        audio.stop(id, fade: show?.stopFade ?? 1)
+    }
+
+    func setNextCue(_ index: Int) {
+        guard let s = show else { return }
+        nextCue = min(max(index, 0), s.cues.count)
     }
 
     // MARK: - Controls (from screen or MIDI)
@@ -400,12 +567,9 @@ final class AppModel: ObservableObject {
         case .knob:
             var L = live[c]
             let current = show!.columns[c].fade / 20
-            if pickedUp(&L.knobArmed, &L.lastKnobMIDI, value: v, current: current) {
-                live[c] = L
-                setKnob(c, v)
-            } else {
-                live[c] = L
-            }
+            let take = pickedUp(&L.knobArmed, &L.lastKnobMIDI, value: v, current: current)
+            live[c] = L
+            if take { setKnob(c, v) }
         case .button:
             setButton(c, v > 0.5)
         }
@@ -418,6 +582,10 @@ final class AppModel: ObservableObject {
         let dt = min(now.timeIntervalSince(lastTick), 0.2)
         lastTick = now
         dmx.connectIfNeeded()
+        if !activeCues.isEmpty && now.timeIntervalSince(lastClockPublish) > 0.2 {
+            clock = now
+            lastClockPublish = now
+        }
         guard let s = show else {
             if dmx.isOpen { dmx.send([UInt8](repeating: 0, count: 512)) }
             return
@@ -450,7 +618,7 @@ final class AppModel: ObservableObject {
             live = next
         }
 
-        dmx.send(buildFrame(s))
+        dmx.send(buildFrame(s, now: now))
 
         // PBF4 LEDs above the faders: the column's colour.
         let leds = s.columns.map { $0.colour }
@@ -464,9 +632,12 @@ final class AppModel: ObservableObject {
     /// Effective level of a column: the button gives 100% while held.
     func effectiveLevel(_ c: Int) -> Double { live[c].flash ? 1 : live[c].level }
 
-    private func buildFrame(_ s: Show) -> [UInt8] {
+    private func buildFrame(_ s: Show, now: Date) -> [UInt8] {
         var frame = [UInt8](repeating: 0, count: 512)
         guard !blackout, let v = venue else { return frame }
+        // While programming on the Lights page, the selected column's lights pulse in the room.
+        let pulseSet: Set<Int> = (page == .lights && pulseInRoom) ? Set(s.columns[selectedColumn].fixtures) : []
+        let pulse = 0.25 + 0.75 * (0.5 + 0.5 * sin(now.timeIntervalSinceReferenceDate * 2 * .pi / 1.6))
         for f in v.fixtures {
             var level = 0.0
             var colour: RGB?
@@ -478,6 +649,10 @@ final class AppModel: ObservableObject {
                     newest = live[c].lastTouched
                     colour = live[c].colour
                 }
+            }
+            if pulseSet.contains(f.number) {
+                level = pulse
+                colour = s.columns[selectedColumn].colour
             }
             let rgb = colour ?? lastColourPerFixture[f.number] ?? .white
             lastColourPerFixture[f.number] = rgb

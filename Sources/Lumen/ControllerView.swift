@@ -46,7 +46,7 @@ struct ControllerView: View {
             HStack(spacing: gap) {
                 ForEach(0..<4, id: \.self) { c in
                     VStack(spacing: 2) {
-                        Text(T("DIMMER", "DIMMER"))
+                        Text(isOutput(c) ? T("OUTPUT", "UITGANG") : T("DIMMER", "DIMMER"))
                             .font(.system(size: 11)).foregroundStyle(Theme.muted)
                         Text("\(Int((model.effectiveLevel(c) * 100).rounded()))%")
                             .font(.system(size: 18, weight: .medium).monospacedDigit())
@@ -63,6 +63,13 @@ struct ControllerView: View {
                     .font(.system(size: 12)).foregroundStyle(Theme.muted)
             }
         }
+    }
+
+    /// A column whose lights are all fog/effect channels shows "Output" instead of "Dimmer".
+    private func isOutput(_ c: Int) -> Bool {
+        guard let s = model.show, let v = model.venue else { return false }
+        let fx = s.columns[c].fixtures.compactMap { v.fixture(number: $0) }
+        return !fx.isEmpty && fx.allSatisfy { $0.profile.channels == [.output] }
     }
 
     private func fadeText(_ c: Int) -> String {
@@ -88,8 +95,8 @@ struct ColourCircle: View {
                 .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
         }
         .buttonStyle(.plain)
-        .disabled(!model.editMode)
-        .help(model.editMode ? T("Pick a colour", "Kies een kleur") : T("Switch to Edit to change the colour", "Ga naar Bewerken om de kleur te wijzigen"))
+        .disabled(!model.editing)
+        .help(model.editing ? T("Pick a colour", "Kies een kleur") : T("Go to Lights to change the colour", "Ga naar Lampen om de kleur te wijzigen"))
     }
 }
 
@@ -107,7 +114,7 @@ struct ColumnStrip: View {
     @EnvironmentObject var model: AppModel
     let column: Int
 
-    private var selected: Bool { model.editMode && model.selectedColumn == column }
+    private var selected: Bool { model.editing && model.selectedColumn == column }
 
     var body: some View {
         let colour = model.show?.columns[column].colour ?? .white
@@ -124,7 +131,7 @@ struct ColumnStrip: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.white.opacity(0.05) : Color.clear))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color(red: 0.54, green: 0.54, blue: 0.56) : Color.clear))
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { if model.editMode { model.selectedColumn = column } })
+        .simultaneousGesture(TapGesture().onEnded { if model.editing { model.selectedColumn = column } })
     }
 }
 
@@ -245,5 +252,21 @@ struct FlashButton: View {
                     }
             )
             .help(T("Full while held", "Vol zolang ingedrukt"))
+    }
+}
+
+
+/// The controller, scaled down when the window is too small, so nothing gets pushed off screen.
+struct FittedController: View {
+    private let natural = CGSize(width: 480, height: 610)
+
+    var body: some View {
+        GeometryReader { geo in
+            let scale = min(1, geo.size.width / natural.width, geo.size.height / natural.height)
+            ControllerView()
+                .frame(width: natural.width, height: natural.height)
+                .scaleEffect(max(0.4, scale))
+                .frame(width: geo.size.width, height: geo.size.height)
+        }
     }
 }

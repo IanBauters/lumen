@@ -19,7 +19,7 @@ jobs:
       - name: Build Lumen.app (Intel + Apple silicon)
         run: |
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" Resources/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.1.${{ github.run_number }}" Resources/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.2.${{ github.run_number }}" Resources/Info.plist
           bash build.sh --no-install
           lipo -info build/Lumen.app/Contents/MacOS/Lumen
 
@@ -42,6 +42,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: Lumen 0.1.${{ github.run_number }}
+          name: Lumen 0.2.${{ github.run_number }}
           body_path: notes.md
           files: Lumen-${{ github.run_number }}.dmg
