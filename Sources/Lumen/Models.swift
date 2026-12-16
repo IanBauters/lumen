@@ -206,20 +206,50 @@ struct Venue: Codable, Identifiable, Equatable {
 
 // MARK: - Show (one per event, a package with the audio inside)
 
+/// What the knobs do in a show: set the fade time, or pick one of 12 colours (static show).
+enum KnobMode: String, Codable { case fade, colour }
+
+/// The 12 knob colours, from fully left to fully right. White first, then one step per colour family.
+enum KnobColours {
+    static let all: [(en: String, nl: String, rgb: RGB)] = [
+        ("White", "Wit", RGB(r: 1, g: 1, b: 1)),
+        ("Red", "Rood", RGB(r: 1, g: 0, b: 0)),
+        ("Orange", "Oranje", RGB(r: 1, g: 0.45, b: 0)),
+        ("Yellow", "Geel", RGB(r: 1, g: 0.85, b: 0)),
+        ("Lime", "Limoen", RGB(r: 0.55, g: 1, b: 0)),
+        ("Green", "Groen", RGB(r: 0, g: 1, b: 0)),
+        ("Teal", "Zeegroen", RGB(r: 0, g: 1, b: 0.55)),
+        ("Cyan", "Cyaan", RGB(r: 0, g: 0.9, b: 1)),
+        ("Sky blue", "Hemelsblauw", RGB(r: 0, g: 0.5, b: 1)),
+        ("Blue", "Blauw", RGB(r: 0, g: 0, b: 1)),
+        ("Purple", "Paars", RGB(r: 0.55, g: 0, b: 1)),
+        ("Pink", "Roze", RGB(r: 1, g: 0, b: 0.7)),
+    ]
+    static var count: Int { all.count }
+    static func name(_ i: Int) -> String { let c = all[max(0, min(count - 1, i))]; return T(c.en, c.nl) }
+    static func rgb(_ i: Int) -> RGB { all[max(0, min(count - 1, i))].rgb }
+    /// Knob position 0...1 → colour step.
+    static func index(for v: Double) -> Int { min(count - 1, max(0, Int(v * Double(count)))) }
+    /// Centre of a step, as a knob position 0...1.
+    static func position(_ i: Int) -> Double { (Double(i) + 0.5) / Double(count) }
+}
+
 struct Column: Codable, Equatable {
     var colour: RGB = .white
     var fade: Double = 0          // seconds, 0...20 (0 = instant)
     var fixtures: [Int] = []      // fixture numbers in the venue
+    var knobColour = 0            // step 0...11 when the show's knobs pick colours
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case colour, fade, fixtures }
+    enum CodingKeys: String, CodingKey { case colour, fade, fixtures, knobColour }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         colour = try c.decodeIfPresent(RGB.self, forKey: .colour) ?? .white
         fade = try c.decodeIfPresent(Double.self, forKey: .fade) ?? 0
         fixtures = try c.decodeIfPresent([Int].self, forKey: .fixtures) ?? []
+        knobColour = try c.decodeIfPresent(Int.self, forKey: .knobColour) ?? 0
     }
 }
 
@@ -247,16 +277,18 @@ struct Show: Codable, Equatable {
     var cues: [Cue] = []
     var stopFade: Double = 1.0       // Esc / STOP fade, seconds
     var audioDevice: String?         // CoreAudio device UID, nil = system default
+    var knobMode: KnobMode = .fade
 
     init() {}
 
-    enum CodingKeys: String, CodingKey { case version, venueID, venueName, columns, cues, stopFade, audioDevice }
+    enum CodingKeys: String, CodingKey { case version, venueID, venueName, columns, cues, stopFade, audioDevice, knobMode }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         venueID = try c.decodeIfPresent(UUID.self, forKey: .venueID)
         venueName = try c.decodeIfPresent(String.self, forKey: .venueName) ?? ""
+        knobMode = try c.decodeIfPresent(KnobMode.self, forKey: .knobMode) ?? .fade
         columns = try c.decodeIfPresent([Column].self, forKey: .columns) ?? []
         while columns.count < 4 { columns.append(Column()) }
         if columns.count > 4 { columns = Array(columns.prefix(4)) }

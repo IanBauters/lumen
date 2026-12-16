@@ -188,7 +188,7 @@ struct DMXMap: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(column == nil)
+        .allowsHitTesting(column != nil)   // not .disabled: that fades the box and the cable shows through
         .help("\(f.name) · DMX \(f.address)–\(f.lastAddress)")
     }
 

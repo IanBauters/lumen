@@ -56,6 +56,8 @@ struct TopBar: View {
     @EnvironmentObject var model: AppModel
     let requestPage: (Page) -> Void
     @Binding var showMIDI: Bool
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
         ZStack {
@@ -82,6 +84,7 @@ struct TopBar: View {
                 .buttonStyle(.plain)
                 .help(T("MIDI settings", "MIDI-instellingen"))
                 Menu {
+                    Button(T("Rename show…", "Show hernoemen…")) { newName = model.showName; renaming = true }
                     Button(T("Export for player…", "Exporteren voor speler…")) { model.exportForPlayer() }
                     Button(T("MIDI settings…", "MIDI-instellingen…")) { showMIDI = true }
                     Divider()
@@ -93,20 +96,31 @@ struct TopBar: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
-            Text(title)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .frame(maxWidth: 420)
+            Button { newName = model.showName; renaming = true } label: {
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .frame(maxWidth: 420)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(T("Click to rename the show", "Klik om de show te hernoemen"))
         }
         .padding(.horizontal, 16)
         .frame(height: 52)
         .background(Theme.bar)
+        .alert(T("Rename show", "Show hernoemen"), isPresented: $renaming) {
+            TextField(T("Name", "Naam"), text: $newName)
+            Button(T("Rename", "Hernoemen")) { model.renameShow(to: newName) }
+            Button(T("Cancel", "Annuleren"), role: .cancel) {}
+        } message: {
+            Text(T("The show file in Finder gets the same name.", "Het showbestand in de Finder krijgt dezelfde naam."))
+        }
     }
 
     private var title: String {
-        let name = model.showURL?.deletingPathExtension().lastPathComponent ?? ""
-        return name + " — " + (model.venue?.name ?? "")
+        return model.showName + " — " + (model.venue?.name ?? "")
     }
 
     private func tab(_ title: String, _ p: Page) -> some View {
@@ -219,6 +233,17 @@ struct LightsPage: View {
                 }
                 Button(T("Edit venue…", "Zaal bewerken…")) { confirmVenueEdit = true }
                     .buttonStyle(PillButtonStyle())
+                Spacer()
+                Text(T("Knobs", "Knoppen")).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                Picker("", selection: Binding(get: { model.show?.knobMode ?? .fade }, set: { model.setKnobMode($0) })) {
+                    Text(T("Fade time", "Fadetijd")).tag(KnobMode.fade)
+                    Text(T("Colour", "Kleur")).tag(KnobMode.colour)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 180)
+                .help(T("Colour: for a static show. Each knob picks one of 12 colours and everything changes instantly.",
+                        "Kleur: voor een statische show. Elke knop kiest een van 12 kleuren en alles verandert meteen."))
                 Spacer()
                 BlackoutButton()
             }

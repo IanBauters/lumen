@@ -73,6 +73,9 @@ struct ControllerView: View {
     }
 
     private func fadeText(_ c: Int) -> String {
+        if model.colourKnobs {
+            return model.colourLocked(c) ? T("White", "Wit") : KnobColours.name(model.show?.columns[c].knobColour ?? 0)
+        }
         let f = model.show?.columns[c].fade ?? 0
         return f <= 0.05 ? T("Instant", "Direct") : String(format: "%.1f s", f)
     }
@@ -96,8 +99,9 @@ struct ColourCircle: View {
                 .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
         }
         .buttonStyle(.plain)
-        .disabled(!model.editing || locked)
-        .help(locked
+        .disabled(!model.editing || locked || model.colourKnobs)
+        .help(model.colourKnobs ? T("Turn the knob to pick the colour", "Draai aan de knop om de kleur te kiezen")
+              : locked
               ? T("These lights only dim. They can't change colour.", "Deze lampen kunnen enkel dimmen, geen kleur wijzigen.")
               : model.editing ? T("Pick a colour", "Kies een kleur")
                               : T("Go to Lights to change the colour", "Ga naar Lampen om de kleur te wijzigen"))
@@ -123,7 +127,7 @@ struct ColumnStrip: View {
     var body: some View {
         let colour = model.displayColour(column)
         VStack(spacing: 10) {
-            LED(colour: nil)
+            LED(colour: model.colourKnobs ? colour.color : nil)
             KnobView(column: column)
             LED(colour: colour.color)
             FaderView(column: column)
@@ -144,16 +148,33 @@ struct KnobView: View {
     @State private var dragStart: Double?
 
     var body: some View {
-        let value = (model.show?.columns[column].fade ?? 0) / 20
+        let colourMode = model.colourKnobs
+        let value = colourMode
+            ? KnobColours.position(model.show?.columns[column].knobColour ?? 0)
+            : (model.show?.columns[column].fade ?? 0) / 20
         ZStack {
-            Circle().trim(from: 0, to: 0.75)
-                .stroke(Color(red: 0.23, green: 0.23, blue: 0.24), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(135))
-                .frame(width: 62, height: 62)
-            Circle().trim(from: 0, to: 0.75 * value)
-                .stroke(Color(red: 0.82, green: 0.82, blue: 0.83), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(135))
-                .frame(width: 62, height: 62)
+            if colourMode {
+                // 12 equal colour segments around the knob's travel, white fully left
+                ForEach(0..<KnobColours.count, id: \.self) { i in
+                    let n = Double(KnobColours.count)
+                    let current = i == (model.show?.columns[column].knobColour ?? 0)
+                    Circle()
+                        .trim(from: 0.75 * Double(i) / n + 0.004, to: 0.75 * Double(i + 1) / n - 0.004)
+                        .stroke(KnobColours.rgb(i).color.opacity(model.colourLocked(column) ? 0.25 : (current ? 1 : 0.7)),
+                                style: StrokeStyle(lineWidth: current ? 7 : 5))
+                        .rotationEffect(.degrees(135))
+                        .frame(width: 62, height: 62)
+                }
+            } else {
+                Circle().trim(from: 0, to: 0.75)
+                    .stroke(Color(red: 0.23, green: 0.23, blue: 0.24), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 62, height: 62)
+                Circle().trim(from: 0, to: 0.75 * value)
+                    .stroke(Color(red: 0.82, green: 0.82, blue: 0.83), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 62, height: 62)
+            }
             Circle()
                 .fill(RadialGradient(colors: [Color(red: 0.29, green: 0.29, blue: 0.30), Color(red: 0.14, green: 0.14, blue: 0.15)],
                                      center: UnitPoint(x: 0.4, y: 0.35), startRadius: 1, endRadius: 30))
@@ -176,7 +197,8 @@ struct KnobView: View {
                 }
                 .onEnded { _ in dragStart = nil }
         )
-        .help(T("Fade time (drag up/down)", "Fadetijd (sleep omhoog/omlaag)"))
+        .help(colourMode ? T("Colour (drag up/down)", "Kleur (sleep omhoog/omlaag)")
+                         : T("Fade time (drag up/down)", "Fadetijd (sleep omhoog/omlaag)"))
     }
 }
 
@@ -240,8 +262,9 @@ struct FlashButton: View {
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(red: 0.33, green: 0.33, blue: 0.35)))
             .overlay(alignment: .top) {
                 Circle()
-                    .fill(Color(red: 0.08, green: 0.08, blue: 0.09))
+                    .fill(pressed ? model.displayColour(column).color : Color(red: 0.08, green: 0.08, blue: 0.09))
                     .frame(width: 7, height: 7)
+                    .shadow(color: pressed ? model.displayColour(column).color : .clear, radius: pressed ? 4 : 0)
                     .padding(.top, 10)
             }
             .shadow(color: .black.opacity(0.6), radius: 3, y: 2)

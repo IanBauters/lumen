@@ -333,6 +333,34 @@ final class AppModel: ObservableObject {
         live = Array(repeating: LiveColumn(), count: 4)
     }
 
+    var showName: String { showURL?.deletingPathExtension().lastPathComponent ?? "" }
+
+    /// Rename the show: the .lumen package on disk gets the new name.
+    func renameShow(to newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        guard let old = showURL, !name.isEmpty, name != showName else { return }
+        let new = old.deletingLastPathComponent().appendingPathComponent(name).appendingPathExtension("lumen")
+        if FileManager.default.fileExists(atPath: new.path) {
+            message = T("There is already a show called “\(name)” in that folder.",
+                        "Er staat al een show met de naam “\(name)” in die map.")
+            return
+        }
+        flushAutosave()
+        do {
+            try FileManager.default.moveItem(at: old, to: new)
+        } catch {
+            message = T("The show could not be renamed: \(error.localizedDescription)",
+                        "De show kon niet hernoemd worden: \(error.localizedDescription)")
+            return
+        }
+        showURL = new
+        recents.removeAll { $0 == old || $0 == new }
+        recents.insert(new, at: 0)
+        saveRecents()
+    }
+
     private func saveRecents() {
         UserDefaults.standard.set(recents.map { $0.path }, forKey: "recents")
     }
@@ -547,8 +575,32 @@ final class AppModel: ObservableObject {
         live[c].lastTouched = Date()
     }
 
+    var colourKnobs: Bool { show?.knobMode == .colour }
+
+    func setKnobMode(_ mode: KnobMode) {
+        guard show != nil, show!.knobMode != mode else { return }
+        show!.knobMode = mode
+        if mode == .colour {
+            ColourPanelHelper.shared.close()
+            colourWarning = nil
+            for c in 0..<4 { show!.columns[c].colour = KnobColours.rgb(show!.columns[c].knobColour) }
+        }
+        armPickup()
+    }
+
+    /// Knob as colour picker: 12 fixed steps, white fully left. Instant, no pickup.
+    func setKnobColour(_ c: Int, _ v: Double) {
+        guard show != nil, !colourLocked(c) else { return }
+        let i = KnobColours.index(for: min(max(v, 0), 1))
+        guard show!.columns[c].knobColour != i || show!.columns[c].colour != KnobColours.rgb(i) else { return }
+        show!.columns[c].knobColour = i
+        show!.columns[c].colour = KnobColours.rgb(i)
+        live[c].lastTouched = Date()
+    }
+
     func setKnob(_ c: Int, _ v: Double) {
         guard show != nil else { return }
+        if colourKnobs { setKnobColour(c, v); return }
         let seconds = (min(max(v, 0), 1) * 20 * 10).rounded() / 10
         if show!.columns[c].fade != seconds { show!.columns[c].fade = seconds }
     }
@@ -632,6 +684,8 @@ final class AppModel: ObservableObject {
                 L.lastTouched = Date()
             }
             live[c] = L
+        case .knob where colourKnobs:
+            setKnobColour(c, v)
         case .knob:
             var L = live[c]
             let current = show!.columns[c].fade / 20
@@ -662,7 +716,8 @@ final class AppModel: ObservableObject {
 
         var next = live
         for c in 0..<4 {
-            let col = s.columns[c]
+            var col = s.columns[c]
+            if s.knobMode == .colour { col.fade = 0 }   // static show: everything instant
             var L = next[c]
             // Level follows the fader over the fade time (both directions).
             if col.fade <= 0.05 {
@@ -691,9 +746,12 @@ final class AppModel: ObservableObject {
 
         // PBF4 LEDs above the faders: the column's colour.
         let leds = (0..<s.columns.count).map { displayColour($0) }
-        if gridConnected && (leds != lastLEDs || now.timeIntervalSince(lastLEDSend) > 2) {
-            midi.sendLEDs(leds)
-            lastLEDs = leds
+        let knobLEDs = (0..<s.columns.count).map { s.knobMode == .colour ? displayColour($0) : RGB.black }
+        let buttonLEDs = (0..<s.columns.count).map { live[$0].flash ? displayColour($0) : RGB.black }
+        let all = leds + knobLEDs + buttonLEDs
+        if gridConnected && (all != lastLEDs || now.timeIntervalSince(lastLEDSend) > 2) {
+            midi.sendLEDs(fader: leds, knob: knobLEDs, button: buttonLEDs)
+            lastLEDs = all
             lastLEDSend = now
         }
     }

@@ -100,12 +100,16 @@ final class MIDIController {
     /// LED colours for the 4 columns. Sent as CCs on MIDI channel 16:
     /// column c (0...3) → CC (100 + c*3) = red, +1 = green, +2 = blue, values 0...127.
     /// The PBF4 needs a small script (Grid Editor) that turns these into LED colours.
-    func sendLEDs(_ colours: [RGB]) {
+    /// LED colours as CC 100–111 (R, G, B per column):
+    /// fader LEDs on MIDI channel 16, knob LEDs on channel 15, button LEDs on channel 14.
+    func sendLEDs(fader: [RGB], knob: [RGB], button: [RGB]) {
         var bytes: [UInt8] = []
-        for (c, col) in colours.enumerated() {
-            let base = UInt8(100 + c * 3)
-            for (k, v) in [col.r, col.g, col.b].enumerated() {
-                bytes.append(contentsOf: [0xBF, base + UInt8(k), UInt8(min(127, max(0, Int(v * 127))))])
+        for (status, colours) in [(UInt8(0xBF), fader), (UInt8(0xBE), knob), (UInt8(0xBD), button)] {
+            for (c, col) in colours.enumerated() {
+                let base = UInt8(100 + c * 3)
+                for (k, v) in [col.r, col.g, col.b].enumerated() {
+                    bytes.append(contentsOf: [status, base + UInt8(k), UInt8(min(127, max(0, Int(v * 127))))])
+                }
             }
         }
         let raw = UnsafeMutableRawPointer.allocate(byteCount: 1024, alignment: 8)
