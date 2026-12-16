@@ -83,7 +83,8 @@ struct ColourCircle: View {
     let column: Int
 
     var body: some View {
-        let colour = model.show?.columns[column].colour ?? .white
+        let locked = model.colourLocked(column)
+        let colour = model.displayColour(column)
         Button {
             model.selectedColumn = column
             ColourPanelHelper.shared.open(column: column, colour: colour)
@@ -95,8 +96,11 @@ struct ColourCircle: View {
                 .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
         }
         .buttonStyle(.plain)
-        .disabled(!model.editing)
-        .help(model.editing ? T("Pick a colour", "Kies een kleur") : T("Go to Lights to change the colour", "Ga naar Lampen om de kleur te wijzigen"))
+        .disabled(!model.editing || locked)
+        .help(locked
+              ? T("These lights only dim. They can't change colour.", "Deze lampen kunnen enkel dimmen, geen kleur wijzigen.")
+              : model.editing ? T("Pick a colour", "Kies een kleur")
+                              : T("Go to Lights to change the colour", "Ga naar Lampen om de kleur te wijzigen"))
     }
 }
 
@@ -114,17 +118,16 @@ struct ColumnStrip: View {
     @EnvironmentObject var model: AppModel
     let column: Int
 
-    private var selected: Bool { model.editing && model.selectedColumn == column }
+    private var selected: Bool { model.editing && model.selectedColumn == column }   // nil = none selected
 
     var body: some View {
-        let colour = model.show?.columns[column].colour ?? .white
+        let colour = model.displayColour(column)
         VStack(spacing: 10) {
             LED(colour: nil)
             KnobView(column: column)
             LED(colour: colour.color)
             FaderView(column: column)
-            LED(colour: nil)
-            FlashButton(column: column)
+            FlashButton(column: column)   // its LED sits inside the key, like on the PBF4
         }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
@@ -235,6 +238,12 @@ struct FlashButton: View {
                                  : [Color(red: 0.24, green: 0.24, blue: 0.25), Color(red: 0.16, green: 0.16, blue: 0.17)],
                                  startPoint: .top, endPoint: .bottom))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color(red: 0.33, green: 0.33, blue: 0.35)))
+            .overlay(alignment: .top) {
+                Circle()
+                    .fill(Color(red: 0.08, green: 0.08, blue: 0.09))
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 10)
+            }
             .shadow(color: .black.opacity(0.6), radius: 3, y: 2)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())

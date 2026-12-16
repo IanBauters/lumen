@@ -193,6 +193,12 @@ struct LightsPage: View {
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // Clicking the empty black area around the controller deselects the column.
+                .background(
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.selectedColumn = nil }
+                )
                 Rectangle().fill(Theme.line).frame(width: 1)
                 DMXMapPanel()
                     .frame(width: 420)

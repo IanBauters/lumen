@@ -10,10 +10,10 @@ struct VenueEditor: View {
 
     // "Add fixtures" row
     @State private var addCount = 1
-    @State private var addProfile = "drgbw5"
+    @State private var addProfile = "bt50ww-1"
     @State private var addRow = ""
     @State private var newRowName = ""
-    @State private var addName = "Slimpar"
+    @State private var addName = "BT-Theatre 50WW"
 
     @State private var newVenueName = ""
     @State private var askNewVenue = false
@@ -86,8 +86,16 @@ struct VenueEditor: View {
                 }
                 .labelsHidden().frame(width: 150)
                 .disabled(draft.rows.isEmpty)
-                Picker("", selection: $addProfile) {
-                    ForEach(Profile.all) { p in Text(p.name).tag(p.id) }
+                Picker("", selection: Binding(get: { addProfile }, set: { new in
+                    addProfile = new
+                    if let lamp = Profile.find(new).lampName { addName = lamp }
+                })) {
+                    Section(T("Known lamps", "Gekende lampen")) {
+                    ForEach(Profile.known) { p in Text(p.name).tag(p.id) }
+                }
+                Section(T("Generic", "Algemeen")) {
+                    ForEach(Profile.generic) { p in Text(p.name).tag(p.id) }
+                }
                 }
                 .labelsHidden().frame(width: 250)
                 Button(T("Add", "Toevoegen")) { addFixtures() }
@@ -97,8 +105,8 @@ struct VenueEditor: View {
             Text(T("New fixtures get the next free numbers and addresses. Change them afterwards to match how the lights are set.",
                    "Nieuwe toestellen krijgen de volgende vrije nummers en adressen. Pas ze daarna aan zoals de lampen ingesteld staan."))
                 .font(.system(size: 11)).foregroundStyle(Theme.muted)
-            Text(T("The fixture types are generic for now. Pick the mode that matches the lights' channel order; exact profiles follow once the models are known.",
-                   "De types zijn voorlopig algemeen. Kies de modus die past bij de kanaalvolgorde van de lampen; exacte profielen volgen zodra de modellen gekend zijn."))
+            Text(T("Pick the lamp and the channel mode it is set to on its own menu (for the BT-Theatre 50WW: CHANNEL MODE). For other lamps, pick the generic type with the same channel order.",
+                   "Kies de lamp en de kanaalmodus die op de lamp zelf ingesteld staat (bij de BT-Theatre 50WW: CHANNEL MODE). Voor andere lampen kies je het algemene type met dezelfde kanaalvolgorde."))
                 .font(.system(size: 11)).foregroundStyle(Theme.muted)
 
             HStack {
@@ -168,7 +176,12 @@ struct VenueEditor: View {
             }
             .labelsHidden().frame(width: 120)
             Picker("", selection: f.profileID) {
-                ForEach(Profile.all) { p in Text(p.name).tag(p.id) }
+                Section(T("Known lamps", "Gekende lampen")) {
+                    ForEach(Profile.known) { p in Text(p.name).tag(p.id) }
+                }
+                Section(T("Generic", "Algemeen")) {
+                    ForEach(Profile.generic) { p in Text(p.name).tag(p.id) }
+                }
             }
             .labelsHidden().frame(width: 190)
             TextField("", value: f.address, format: .number)
@@ -218,6 +231,9 @@ struct VenueEditor: View {
                             }
                             .help(T("Direction the cable runs on this bar, seen from the computer",
                                     "Richting van de kabel op deze balk, gezien vanaf de computer"))
+                            Button { reverseLights(on: name) } label: { Image(systemName: "arrow.left.arrow.right") }
+                                .disabled(draft.fixtures.filter { $0.row == name }.count < 2)
+                                .help(T("Reverse the cable order of the lights on this bar", "Draai de kabelvolgorde van de lampen op deze balk om"))
                             Button { moveRow(i, by: -1) } label: { Image(systemName: "chevron.up") }.disabled(i == 0)
                             Button { moveRow(i, by: 1) } label: { Image(systemName: "chevron.down") }.disabled(i == draft.rows.count - 1)
                             Button { deleteRow(i) } label: { Image(systemName: "trash") }
@@ -262,6 +278,13 @@ struct VenueEditor: View {
         else { draft.reversedRows.append(name) }
     }
 
+    /// The lights of one bar keep their places in the list, but in the opposite order.
+    private func reverseLights(on row: String) {
+        let slots = draft.fixtures.indices.filter { draft.fixtures[$0].row == row }
+        let reversed = slots.map { draft.fixtures[$0] }.reversed()
+        for (slot, f) in zip(slots, reversed) { draft.fixtures[slot] = f }
+    }
+
     private func moveRow(_ i: Int, by offset: Int) {
         let j = i + offset
         guard j >= 0, j < draft.rows.count else { return }
@@ -277,10 +300,17 @@ struct VenueEditor: View {
 
     private func addFixtures() {
         let profile = Profile.find(addProfile)
+        let base = addName.trimmingCharacters(in: .whitespaces)
         var number = (draft.fixtures.map { $0.number }.max() ?? 0) + 1
         var address = (draft.fixtures.map { $0.lastAddress }.max() ?? 0) + 1
+        // Names count per lamp name: Slimpar 1, Slimpar 2 … BT-Theatre 50WW 1, 2 …
+        var count = draft.fixtures.compactMap { f -> Int? in
+            guard f.name.hasPrefix(base + " ") else { return nil }
+            return Int(f.name.dropFirst(base.count + 1))
+        }.max() ?? 0
         for _ in 0..<addCount {
-            let name = addName.isEmpty ? "\(number)" : "\(addName) \(number)"
+            count += 1
+            let name = base.isEmpty ? "\(number)" : "\(base) \(count)"
             draft.fixtures.append(Fixture(number: number, name: name, row: addRow.isEmpty ? (draft.rows.first ?? "") : addRow, profileID: profile.id, address: address))
             number += 1
             address += profile.footprint

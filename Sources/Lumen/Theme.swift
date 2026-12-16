@@ -71,6 +71,11 @@ final class ColourPanelHelper: NSObject {
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// Closes the panel only if it is editing this column.
+    func close(column c: Int) {
+        if column == c && NSColorPanel.shared.isVisible { close() }
+    }
+
     func close() {
         NSColorPanel.shared.setTarget(nil)
         NSColorPanel.shared.setAction(nil)

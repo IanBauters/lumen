@@ -3,19 +3,22 @@ import SwiftUI
 /// Lights page, right-hand side: the DMX map. Click lights to put them in the selected column.
 struct DMXMapPanel: View {
     @EnvironmentObject var model: AppModel
-    @State private var showAdvanced = false
-    @State private var numbersText = ""
 
     var body: some View {
         let c = model.selectedColumn
-        let chosen = model.show?.columns[c].fixtures ?? []
+        let chosen = c.flatMap { model.show?.columns[$0].fixtures } ?? []
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(T("Click the lights for this column", "Klik de lampen voor deze kolom aan"))
+                Text(c == nil ? T("Click a column on the controller to choose its lights",
+                                  "Klik een kolom op de controller aan om er lampen voor te kiezen")
+                              : T("Click the lights for this column", "Klik de lampen voor deze kolom aan"))
                     .font(.system(size: 14))
+                    .foregroundStyle(c == nil ? Theme.muted : Theme.text)
                 Spacer()
-                Text(T("\(chosen.count) chosen", "\(chosen.count) gekozen"))
-                    .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                if c != nil {
+                    Text(T("\(chosen.count) chosen", "\(chosen.count) gekozen"))
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
             }
 
             if let v = model.venue, let s = model.show {
@@ -31,28 +34,23 @@ struct DMXMapPanel: View {
                     .frame(maxWidth: .infinity)
                     .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.075)))
                 } else {
-                    DMXMap(venue: v, show: s, column: c, connected: model.dmxConnected) { n in
-                        model.toggleFixture(c, n)
+                    DMXMap(venue: v, show: s, column: c, colours: (0..<4).map { model.displayColour($0) },
+                           connected: model.dmxConnected) { n in
+                        if let c { model.toggleFixture(c, n) }
                     }
                     .frame(maxHeight: .infinity)
                 }
             }
 
             HStack(spacing: 8) {
-                chip(T("All", "Alles")) { model.setFixtures(c, model.venue?.fixtures.map { $0.number } ?? []) }
-                chip(T("None", "Geen")) { model.setFixtures(c, []) }
+                chip(T("All", "Alles")) { if let c { model.setFixtures(c, model.venue?.fixtures.map { $0.number } ?? []) } }
+                    .disabled(c == nil)
+                chip(T("None", "Geen")) { if let c { model.setFixtures(c, []) } }
+                    .disabled(c == nil)
                 Spacer()
                 Toggle(T("Pulse in the room", "Pulseren in de zaal"), isOn: $model.pulseInRoom)
                     .toggleStyle(.switch).controlSize(.small)
                     .font(.system(size: 12))
-                Button(T("Advanced…", "Geavanceerd…")) {
-                    numbersText = NumberRange.format(chosen)
-                    showAdvanced = true
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.muted)
-                .popover(isPresented: $showAdvanced, arrowEdge: .bottom) { advanced }
             }
 
             Text(T("Seen from the computer: the nearest bar is at the bottom. The line is the DMX cable, arrows show the direction. A small dot means the light is also in another column.",
@@ -61,28 +59,6 @@ struct DMXMapPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
-    }
-
-    private var advanced: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(T("Light numbers for column \(model.selectedColumn + 1)", "Lampnummers voor kolom \(model.selectedColumn + 1)"))
-                .font(.system(size: 13, weight: .semibold))
-            TextField(T("e.g. 1-8, 12", "bv. 1-8, 12"), text: $numbersText)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 240)
-                .onSubmit(apply)
-            HStack {
-                Spacer()
-                Button(T("Apply", "Toepassen"), action: apply).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(16)
-    }
-
-    private func apply() {
-        let valid = Set(model.venue?.fixtures.map { $0.number } ?? [])
-        model.setFixtures(model.selectedColumn, NumberRange.parse(numbersText).filter { valid.contains($0) })
-        showAdvanced = false
     }
 
     private func chip(_ title: String, _ action: @escaping () -> Void) -> some View {
@@ -101,7 +77,8 @@ struct DMXMapPanel: View {
 struct DMXMap: View {
     let venue: Venue
     let show: Show
-    let column: Int
+    let column: Int?            // nil: nothing selected, only the dots show
+    let colours: [RGB]          // per column, white for lights that only dim
     let connected: Bool
     let toggle: (Int) -> Void
 
@@ -115,7 +92,7 @@ struct DMXMap: View {
     var body: some View {
         GeometryReader { geo in
             let L = layout(geo.size)
-            let colour = show.columns[column].colour.color
+            let colour = column.map { colours[$0].color } ?? .white
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, size in
                     // dotted grid
@@ -182,9 +159,9 @@ struct DMXMap: View {
     // MARK: Nodes
 
     private func node(_ f: Fixture, colour: Color, size: CGSize) -> some View {
-        let on = show.columns[column].fixtures.contains(f.number)
+        let on = column.map { show.columns[$0].fixtures.contains(f.number) } ?? false
         let others: [Color] = (0..<4).compactMap { k in
-            k != column && show.columns[k].fixtures.contains(f.number) ? show.columns[k].colour.color : nil
+            k != column && show.columns[k].fixtures.contains(f.number) ? colours[k].color : nil
         }
         return Button { toggle(f.number) } label: {
             Text(f.addressText)
@@ -211,6 +188,7 @@ struct DMXMap: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(column == nil)
         .help("\(f.name) · DMX \(f.address)–\(f.lastAddress)")
     }
 

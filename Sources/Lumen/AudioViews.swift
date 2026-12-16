@@ -187,6 +187,7 @@ struct AudioPage: View {
 
             HStack(spacing: 10) {
                 Text(T("CUE", "CUE")).frame(width: 36, alignment: .leading)
+                Color.clear.frame(width: 24, height: 1)
                 Text(T("NAME", "NAAM")).frame(maxWidth: .infinity, alignment: .leading)
                 Text(T("FILE", "BESTAND")).frame(width: 220, alignment: .leading)
                 Text(T("LENGTH", "DUUR")).frame(width: 70, alignment: .leading)
@@ -275,18 +276,45 @@ struct CueRow: View {
 
     var body: some View {
         let silence = cue.kind == .silence
+        let previewing = model.previewCueID == cue.id
         HStack(spacing: 10) {
             Text("\(index + 1)").font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.muted)
                 .frame(width: 36, alignment: .leading)
+            Group {
+                if silence {
+                    Color.clear
+                } else {
+                    Button { model.togglePreview(cue) } label: {
+                        Image(systemName: previewing ? "stop.fill" : "play.fill")
+                            .font(.system(size: 10))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(previewing ? Theme.accent : Theme.field))
+                            .overlay(Circle().stroke(Color.white.opacity(previewing ? 0 : 0.14)))
+                            .foregroundStyle(Color.white)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(previewing ? T("Stop listening", "Stop beluisteren")
+                                     : T("Listen to this file (does not start the show)", "Beluister dit bestand (start de show niet)"))
+                }
+            }
+            .frame(width: 24)
             TextField("", text: Binding(get: { cue.name }, set: { var c = cue; c.name = $0; model.updateCue(c) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .italic(silence)
                 .foregroundStyle(silence ? Theme.muted : Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(silence ? T("Fades out what is playing, then ends", "Fadet uit wat speelt, stopt dan") : cue.fileName)
-                .font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
-                .frame(width: 220, alignment: .leading)
+            Group {
+                if previewing {
+                    PreviewScrubber()
+                } else {
+                    Text(silence ? T("Fades out what is playing, then ends", "Fadet uit wat speelt, stopt dan") : cue.fileName)
+                        .font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+                        .help(cue.fileName)
+                }
+            }
+            .frame(width: 220, alignment: .leading)
             Group {
                 if silence {
                     HStack(spacing: 2) {
@@ -332,5 +360,38 @@ struct CueRow: View {
                                                             : silence ? Color(white: 0.095) : Color(white: 0.11)))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(isNext ? Theme.accent : (silence ? Color(white: 0.2) : Color.clear),
                                                           style: StrokeStyle(lineWidth: 1, dash: silence && !isNext ? [4, 3] : [])))
+    }
+}
+
+/// Progress of the preview: click or drag to jump (e.g. to check the ending).
+struct PreviewScrubber: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let _ = model.clock
+        let t = model.previewTime
+        let f = t.total > 0 ? t.elapsed / t.total : 0
+        HStack(spacing: 8) {
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color(white: 0.2))
+                    Capsule().fill(Theme.accent).frame(width: g.size.width * f)
+                    Circle().fill(Color.white).frame(width: 10, height: 10)
+                        .offset(x: g.size.width * f - 5)
+                }
+                .frame(height: 4)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                    model.seekPreview(v.location.x / max(g.size.width, 1))
+                })
+            }
+            .frame(height: 20)
+            Text(formatTime(t.elapsed) + " / " + formatTime(t.total))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Theme.muted)
+                .fixedSize()
+        }
+        .help(T("Click to jump", "Klik om te springen"))
     }
 }

@@ -45,7 +45,7 @@ struct RGB: Codable, Equatable {
 // MARK: - Fixture profiles (generic until the exact models are known)
 
 enum ChannelRole: String, Codable {
-    case dimmer, red, green, blue, white, amber, lime, strobe, output
+    case dimmer, dimmerFine, red, green, blue, white, amber, lime, strobe, output
 }
 
 struct Profile: Identifiable, Hashable {
@@ -55,8 +55,22 @@ struct Profile: Identifiable, Hashable {
 
     var footprint: Int { channels.count }
     var hasColour: Bool { channels.contains(.red) }
+    /// For a known lamp: its model name without the mode, e.g. "BT-Theatre 50WW".
+    var lampName: String? {
+        guard let r = name.range(of: " · ") else { return nil }
+        return name[..<r.lowerBound].replacingOccurrences(of: "Briteq ", with: "")
+    }
 
-    static let all: [Profile] = [
+    /// Real lamps whose DMX charts we know. Shown first in Edit venue.
+    static let known: [Profile] = [
+        Profile(id: "bt50ww-1", name: "Briteq BT-Theatre 50WW · 1CH (8b)", channels: [.dimmer]),
+        Profile(id: "bt50ww-2", name: "Briteq BT-Theatre 50WW · 2CH (8b)", channels: [.dimmer, .strobe]),
+        Profile(id: "bt50ww-2f", name: "Briteq BT-Theatre 50WW · 2CH (16b)", channels: [.dimmer, .dimmerFine]),
+        Profile(id: "bt50ww-3f", name: "Briteq BT-Theatre 50WW · 3CH (16b)", channels: [.dimmer, .dimmerFine, .strobe]),
+    ]
+
+    /// Generic channel layouts for lamps we don't know yet.
+    static let generic: [Profile] = [
         Profile(id: "rgb3", name: "RGB (3 ch)", channels: [.red, .green, .blue]),
         Profile(id: "rgbw4", name: "RGBW (4 ch)", channels: [.red, .green, .blue, .white]),
         Profile(id: "drgb4", name: "Dimmer + RGB (4 ch)", channels: [.dimmer, .red, .green, .blue]),
@@ -67,6 +81,8 @@ struct Profile: Identifiable, Hashable {
         Profile(id: "dim1", name: "Dimmer only (1 ch)", channels: [.dimmer]),
         Profile(id: "out1", name: "Fog / effect (1 ch)", channels: [.output]),
     ]
+
+    static let all: [Profile] = known + generic
 
     static func find(_ id: String) -> Profile {
         all.first { $0.id == id } ?? all[3]

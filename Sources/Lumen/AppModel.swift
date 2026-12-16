@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 /// Live (not saved) state of one PBF4 column.
 struct LiveColumn {
@@ -59,9 +60,15 @@ final class AppModel: ObservableObject {
 
     // UI state
     @Published var page: Page = .show {
-        didSet { if page != .lights { ColourPanelHelper.shared.close() } }
+        didSet {
+            if page != .lights { ColourPanelHelper.shared.close() }
+            if page != .audio { stopPreview() }
+        }
     }
-    @Published var selectedColumn = 0
+    /// The column being programmed on the Lights page; nil when nothing is selected.
+    @Published var selectedColumn: Int? = 0 {
+        didSet { if selectedColumn == nil { ColourPanelHelper.shared.close() } }
+    }
     @Published var blackout = false
     @Published var colourWarning: ColourWarning?
 
@@ -79,6 +86,9 @@ final class AppModel: ObservableObject {
     @Published var activeCues: [ActiveCue] = []
     @Published var nextCue = 0
     @Published var clock = Date()          // ticks so countdowns redraw
+    /// The cue being previewed on the Audio page (outside the show: no GO, no cue list change).
+    @Published var previewCueID: UUID?
+    private var previewPlayer: AVAudioPlayer?
 
     private let dmx = DMXOutput()
     private let midi = MIDIController()
@@ -314,6 +324,7 @@ final class AppModel: ObservableObject {
     }
 
     func closeShow() {
+        stopPreview()
         flushAutosave()
         audio.hardStop()
         show = nil
@@ -362,7 +373,7 @@ final class AppModel: ObservableObject {
     // MARK: - Editing columns
 
     func setColour(_ c: Int, _ rgb: RGB) {
-        guard show != nil else { return }
+        guard show != nil, !colourLocked(c) else { return }
         show!.columns[c].colour = rgb
         live[c].lastTouched = Date()
         if let s = ColourCheck.suggestion(for: rgb) {
@@ -375,6 +386,24 @@ final class AppModel: ObservableObject {
     func setFixtures(_ c: Int, _ numbers: [Int]) {
         guard show != nil else { return }
         show!.columns[c].fixtures = Array(Set(numbers)).sorted()
+        if colourLocked(c) {
+            ColourPanelHelper.shared.close(column: c)
+            if colourWarning?.column == c { colourWarning = nil }
+        }
+    }
+
+    /// True when a column only holds lights that can't change colour (1-channel dimmers, fog).
+    /// Its circle then stays white and can't be clicked. An empty column can still get a colour.
+    func colourLocked(_ c: Int) -> Bool {
+        guard let s = show, let v = venue else { return false }
+        let fx = s.columns[c].fixtures.compactMap { v.fixture(number: $0) }
+        return !fx.isEmpty && !fx.contains { $0.profile.hasColour }
+    }
+
+    /// The colour to show for a column: white when its lights can't change colour.
+    func displayColour(_ c: Int) -> RGB {
+        guard let s = show else { return .white }
+        return colourLocked(c) ? .white : s.columns[c].colour
     }
 
     func toggleFixture(_ c: Int, _ number: Int) {
@@ -425,6 +454,7 @@ final class AppModel: ObservableObject {
 
     func deleteCue(_ id: UUID) {
         guard var s = show, let i = s.cues.firstIndex(where: { $0.id == id }) else { return }
+        if previewCueID == id { stopPreview() }
         let removed = s.cues.remove(at: i)
         if removed.kind == .file, !removed.fileName.isEmpty,
            !s.cues.contains(where: { $0.fileName == removed.fileName }), let folder = audioFolder {
@@ -449,11 +479,49 @@ final class AppModel: ObservableObject {
     }
 
     func go() {
+        stopPreview()
         guard let s = show, nextCue < s.cues.count else { return }
         let cue = s.cues[nextCue]
         let url = cue.kind == .file ? audioFolder?.appendingPathComponent(cue.fileName) : nil
         audio.go(cue, number: nextCue + 1, fileURL: url, stopFade: s.stopFade, device: s.audioDevice)
         nextCue += 1
+    }
+
+    // MARK: - Preview (Audio page)
+
+    /// Play a cue's file from the start, or stop it if it is already previewing.
+    func togglePreview(_ cue: Cue) {
+        if previewCueID == cue.id { stopPreview(); return }
+        stopPreview()
+        guard cue.kind == .file, let url = audioFolder?.appendingPathComponent(cue.fileName),
+              let player = try? AVAudioPlayer(contentsOf: url) else {
+            message = T("This audio file can't be played.", "Dit audiobestand kan niet afgespeeld worden.")
+            return
+        }
+        if let device = show?.audioDevice, !device.isEmpty { player.currentDevice = device }
+        player.prepareToPlay()
+        player.play()
+        previewPlayer = player
+        previewCueID = cue.id
+    }
+
+    func stopPreview() {
+        previewPlayer?.stop()
+        previewPlayer = nil
+        if previewCueID != nil { previewCueID = nil }
+    }
+
+    /// Jump within the preview, 0...1. Handy to check the ending.
+    func seekPreview(_ fraction: Double) {
+        guard let p = previewPlayer, p.duration > 0 else { return }
+        p.currentTime = max(0, min(1, fraction)) * p.duration
+        if !p.isPlaying { p.play() }
+        clock = Date()
+    }
+
+    var previewTime: (elapsed: Double, total: Double) {
+        guard let p = previewPlayer else { return (0, 0) }
+        return (p.currentTime, p.duration)
     }
 
     func stopAudio() {
@@ -582,7 +650,8 @@ final class AppModel: ObservableObject {
         let dt = min(now.timeIntervalSince(lastTick), 0.2)
         lastTick = now
         dmx.connectIfNeeded()
-        if !activeCues.isEmpty && now.timeIntervalSince(lastClockPublish) > 0.2 {
+        if previewCueID != nil, previewPlayer?.isPlaying != true { stopPreview() }
+        if (!activeCues.isEmpty || previewCueID != nil) && now.timeIntervalSince(lastClockPublish) > 0.2 {
             clock = now
             lastClockPublish = now
         }
@@ -621,7 +690,7 @@ final class AppModel: ObservableObject {
         dmx.send(buildFrame(s, now: now))
 
         // PBF4 LEDs above the faders: the column's colour.
-        let leds = s.columns.map { $0.colour }
+        let leds = (0..<s.columns.count).map { displayColour($0) }
         if gridConnected && (leds != lastLEDs || now.timeIntervalSince(lastLEDSend) > 2) {
             midi.sendLEDs(leds)
             lastLEDs = leds
@@ -636,7 +705,8 @@ final class AppModel: ObservableObject {
         var frame = [UInt8](repeating: 0, count: 512)
         guard !blackout, let v = venue else { return frame }
         // While programming on the Lights page, the selected column's lights pulse in the room.
-        let pulseSet: Set<Int> = (page == .lights && pulseInRoom) ? Set(s.columns[selectedColumn].fixtures) : []
+        let pulseColumn = (page == .lights && pulseInRoom) ? selectedColumn : nil
+        let pulseSet: Set<Int> = pulseColumn.map { Set(s.columns[$0].fixtures) } ?? []
         let pulse = 0.25 + 0.75 * (0.5 + 0.5 * sin(now.timeIntervalSinceReferenceDate * 2 * .pi / 1.6))
         for f in v.fixtures {
             var level = 0.0
@@ -652,7 +722,7 @@ final class AppModel: ObservableObject {
             }
             if pulseSet.contains(f.number) {
                 level = pulse
-                colour = s.columns[selectedColumn].colour
+                colour = displayColour(pulseColumn ?? 0)
             }
             let rgb = colour ?? lastColourPerFixture[f.number] ?? .white
             lastColourPerFixture[f.number] = rgb
@@ -671,17 +741,20 @@ final class AppModel: ObservableObject {
             r -= w; g -= w; b -= w
         }
         func byte(_ x: Double) -> UInt8 { UInt8(min(255, max(0, Int((x * 255).rounded())))) }
+        let fine = p.channels.contains(.dimmerFine)
+        let level16 = min(65535, max(0, Int((level * 65535).rounded())))
         for (i, role) in p.channels.enumerated() {
             let ch = f.address - 1 + i
             guard ch >= 0 && ch < 512 else { continue }
             switch role {
-            case .dimmer: frame[ch] = byte(level)
+            case .dimmer: frame[ch] = fine ? UInt8(level16 >> 8) : byte(level)
+            case .dimmerFine: frame[ch] = UInt8(level16 & 0xFF)
             case .red: frame[ch] = byte(r * scale)
             case .green: frame[ch] = byte(g * scale)
             case .blue: frame[ch] = byte(b * scale)
             case .white: frame[ch] = byte(w * scale)
             case .amber, .lime: frame[ch] = 0
-            case .strobe: frame[ch] = 0
+            case .strobe: frame[ch] = 0      // 0 = open, no strobe
             case .output: frame[ch] = byte(level)
             }
         }
