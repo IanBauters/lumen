@@ -46,6 +46,7 @@ struct RGB: Codable, Equatable {
 
 enum ChannelRole: String, Codable {
     case dimmer, dimmerFine, red, green, blue, white, amber, lime, strobe, output
+    case zero        // a function channel that must stay at 0 (e.g. "0–50 = plain DMX dimming")
 }
 
 struct Profile: Identifiable, Hashable {
@@ -58,7 +59,9 @@ struct Profile: Identifiable, Hashable {
     /// For a known lamp: its model name without the mode, e.g. "BT-Theatre 50WW".
     var lampName: String? {
         guard let r = name.range(of: " · ") else { return nil }
-        return name[..<r.lowerBound].replacingOccurrences(of: "Briteq ", with: "")
+        var lamp = String(name[..<r.lowerBound])
+        for brand in ["Briteq ", "Algam "] where lamp.hasPrefix(brand) { lamp.removeFirst(brand.count) }
+        return lamp
     }
 
     /// Real lamps whose DMX charts we know. Shown first in Edit venue.
@@ -67,6 +70,9 @@ struct Profile: Identifiable, Hashable {
         Profile(id: "bt50ww-2", name: "Briteq BT-Theatre 50WW · 2CH (8b)", channels: [.dimmer, .strobe]),
         Profile(id: "bt50ww-2f", name: "Briteq BT-Theatre 50WW · 2CH (16b)", channels: [.dimmer, .dimmerFine]),
         Profile(id: "bt50ww-3f", name: "Briteq BT-Theatre 50WW · 3CH (16b)", channels: [.dimmer, .dimmerFine, .strobe]),
+        // CH7 Fade/Jump/Sound: 0–50 = plain dimming, so it stays 0. CH8 speed/mic stays 0.
+        Profile(id: "slimpar1210q-8", name: "Algam Slimpar 1210 Quad · 8CH",
+                channels: [.dimmer, .red, .green, .blue, .white, .strobe, .zero, .zero]),
     ]
 
     /// Generic channel layouts for lamps we don't know yet.

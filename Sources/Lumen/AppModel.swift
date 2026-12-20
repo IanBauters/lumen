@@ -813,6 +813,7 @@ final class AppModel: ObservableObject {
             case .white: frame[ch] = byte(w * scale)
             case .amber, .lime: frame[ch] = 0
             case .strobe: frame[ch] = 0      // 0 = open, no strobe
+            case .zero: frame[ch] = 0
             case .output: frame[ch] = byte(level)
             }
         }
