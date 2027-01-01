@@ -10,7 +10,7 @@ struct VenueEditor: View {
 
     // "Add fixtures" row
     @State private var addCount = 1
-    @State private var addProfile = "bt50ww-1"
+    @State private var addProfile = "bt50ww-2f"
     @State private var addRow = ""
     @State private var newRowName = ""
     @State private var addName = "BT-Theatre 50WW"
@@ -60,6 +60,7 @@ struct VenueEditor: View {
                         Text(T("Type / DMX mode", "Type / DMX-modus")).frame(width: 190, alignment: .leading)
                         Text(T("Address", "Adres")).frame(width: 60, alignment: .leading)
                         Text(T("Channels", "Kanalen")).frame(width: 70, alignment: .leading)
+                        Text(T("Smoothness", "Vloeiendheid")).frame(width: 150, alignment: .leading)
                         Spacer()
                     }
                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
@@ -123,7 +124,7 @@ struct VenueEditor: View {
             }
         }
         .padding(24)
-        .frame(width: 1060, height: 680)
+        .frame(width: 1220, height: 680)
         .background(Theme.panel)
         .onAppear {
             if !loaded, let v = model.venue { draft = v; loaded = true }
@@ -190,6 +191,8 @@ struct VenueEditor: View {
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Theme.muted)
                 .frame(width: 70, alignment: .leading)
+            smoothness(f)
+                .frame(width: 150, alignment: .leading)
             HStack(spacing: 8) {
                 Button { moveFixture(id, by: -1) } label: { Image(systemName: "chevron.up") }
                     .disabled(index == 0)
@@ -204,6 +207,36 @@ struct VenueEditor: View {
             }
             .buttonStyle(.plain).foregroundStyle(Theme.muted)
             Spacer()
+        }
+    }
+
+    /// 16-bit status of a light, with a hint when the lamp itself can do better.
+    @ViewBuilder
+    private func smoothness(_ f: Binding<Fixture>) -> some View {
+        let p = f.wrappedValue.profile
+        if p.isSixteenBit {
+            Label("16-bit", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 12)).foregroundStyle(Theme.green)
+                .help(T("Smooth fades: this mode has fine channels.", "Vloeiende fades: deze modus heeft fijne kanalen."))
+        } else if let better = p.sixteenBitMode {
+            Button {
+                f.wrappedValue.profileID = better
+            } label: {
+                Label(T("Can do 16-bit", "Kan 16-bit"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12)).foregroundStyle(Theme.orange)
+            }
+            .buttonStyle(.plain)
+            .help(T("This lamp can do 16-bit. Set it to \(Profile.find(better).name.components(separatedBy: " · ").last ?? "") in the lamp's own menu, then click here to switch Lumen too. Check the addresses after that.",
+                    "Deze lamp kan 16-bit. Zet ze op \(Profile.find(better).name.components(separatedBy: " · ").last ?? "") in het menu van de lamp zelf en klik dan hier om Lumen mee te zetten. Controleer daarna de adressen."))
+        } else if p.canSplitLevel {
+            Toggle(T("Finer steps", "Fijnere stappen"), isOn: f.fineSteps)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .help(T("8-bit lamp: Lumen splits the level over the dimmer and the colour channels for finer steps near black. Switch off only if this lamp reacts strangely.",
+                        "8-bit lamp: Lumen verdeelt het niveau over de dimmer en de kleurkanalen voor fijnere stappen vlak bij zwart. Enkel uitzetten als deze lamp er vreemd op reageert."))
+        } else {
+            Text("8-bit").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                .help(T("This lamp has no 16-bit mode.", "Deze lamp heeft geen 16-bit-modus."))
         }
     }
 

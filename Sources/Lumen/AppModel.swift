@@ -721,7 +721,14 @@ final class AppModel: ObservableObject {
             var L = next[c]
             // Level follows the fader over the fade time (both directions).
             if col.fade <= 0.05 {
-                L.level = L.target
+                // Small steps (a hardware fader sends only 128) glide in ~40 ms, so 16-bit lamps
+                // show a smooth line. Big jumps stay instant.
+                let diff = L.target - L.level
+                if abs(diff) > 0.03 || abs(diff) < 0.0001 {
+                    L.level = L.target
+                } else {
+                    L.level += diff * (1 - exp(-dt / 0.04))
+                }
             } else {
                 let step = dt / col.fade
                 if L.level < L.target { L.level = min(L.target, L.level + step) }
@@ -789,32 +796,66 @@ final class AppModel: ObservableObject {
         return frame
     }
 
+    /// Turns one light's level and colour into DMX values.
+    /// Lumen works with decimal values everywhere and rounds only here:
+    /// to 16 bits where the lamp has a fine channel, to 8 bits where it has not.
     private func write(_ f: Fixture, level: Double, colour: RGB, into frame: inout [UInt8]) {
         let p = f.profile
         let hasDimmer = p.channels.contains(.dimmer)
-        let scale = hasDimmer ? 1.0 : level
         var r = colour.r, g = colour.g, b = colour.b, w = 0.0
         if p.channels.contains(.white) {
             w = min(r, g, b)
             r -= w; g -= w; b -= w
         }
+        let level = min(1, max(0, level))
+        var dimmer = level
+        var scale = hasDimmer ? 1.0 : level
+
+        // Finer steps on 8-bit lamps: the dimmer takes the rough step (rounded up),
+        // the colour channels take the rest. Colour channels stay high, so the colour stays true.
+        if f.fineSteps && p.canSplitLevel && level > 0 {
+            let steps = (level * 255).rounded(.up)          // 1...255
+            dimmer = steps / 255
+            scale = (level * 255) / steps                    // (steps-1)/steps ... 1
+        }
+
+        func value(_ role: ChannelRole) -> Double {
+            switch role {
+            case .dimmer, .dimmerFine: return dimmer
+            case .red, .redFine: return r * scale
+            case .green, .greenFine: return g * scale
+            case .blue, .blueFine: return b * scale
+            case .white, .whiteFine: return w * scale
+            case .output, .outputFine: return level
+            case .amber, .lime, .strobe, .zero: return 0
+            }
+        }
+        func fineRole(of role: ChannelRole) -> ChannelRole? {
+            switch role {
+            case .dimmer: return .dimmerFine
+            case .red: return .redFine
+            case .green: return .greenFine
+            case .blue: return .blueFine
+            case .white: return .whiteFine
+            case .output: return .outputFine
+            default: return nil
+            }
+        }
+        func sixteen(_ x: Double) -> Int { min(65535, max(0, Int((x * 65535).rounded()))) }
         func byte(_ x: Double) -> UInt8 { UInt8(min(255, max(0, Int((x * 255).rounded())))) }
-        let fine = p.channels.contains(.dimmerFine)
-        let level16 = min(65535, max(0, Int((level * 65535).rounded())))
+
         for (i, role) in p.channels.enumerated() {
             let ch = f.address - 1 + i
             guard ch >= 0 && ch < 512 else { continue }
             switch role {
-            case .dimmer: frame[ch] = fine ? UInt8(level16 >> 8) : byte(level)
-            case .dimmerFine: frame[ch] = UInt8(level16 & 0xFF)
-            case .red: frame[ch] = byte(r * scale)
-            case .green: frame[ch] = byte(g * scale)
-            case .blue: frame[ch] = byte(b * scale)
-            case .white: frame[ch] = byte(w * scale)
-            case .amber, .lime: frame[ch] = 0
-            case .strobe: frame[ch] = 0      // 0 = open, no strobe
-            case .zero: frame[ch] = 0
-            case .output: frame[ch] = byte(level)
+            case .dimmerFine, .redFine, .greenFine, .blueFine, .whiteFine, .outputFine:
+                frame[ch] = UInt8(sixteen(value(role)) & 0xFF)
+            default:
+                if let fine = fineRole(of: role), p.channels.contains(fine) {
+                    frame[ch] = UInt8(sixteen(value(role)) >> 8)
+                } else {
+                    frame[ch] = byte(value(role))
+                }
             }
         }
     }

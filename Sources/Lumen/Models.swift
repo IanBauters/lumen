@@ -46,6 +46,7 @@ struct RGB: Codable, Equatable {
 
 enum ChannelRole: String, Codable {
     case dimmer, dimmerFine, red, green, blue, white, amber, lime, strobe, output
+    case redFine, greenFine, blueFine, whiteFine, outputFine   // low byte of a 16-bit value
     case zero        // a function channel that must stay at 0 (e.g. "0–50 = plain DMX dimming")
 }
 
@@ -53,8 +54,22 @@ struct Profile: Identifiable, Hashable {
     let id: String
     let name: String
     let channels: [ChannelRole]
+    /// For an 8-bit mode of a lamp that also has a 16-bit mode: the id of that 16-bit mode.
+    var sixteenBitMode: String? = nil
 
     var footprint: Int { channels.count }
+    /// True when every brightness and colour channel of this mode has a fine channel.
+    var isSixteenBit: Bool {
+        let pairs: [(ChannelRole, ChannelRole)] = [(.dimmer, .dimmerFine), (.red, .redFine), (.green, .greenFine),
+                                                   (.blue, .blueFine), (.white, .whiteFine), (.output, .outputFine)]
+        let used = pairs.filter { channels.contains($0.0) }
+        return !used.isEmpty && used.allSatisfy { channels.contains($0.1) }
+    }
+    /// True when Lumen can make finer steps by splitting the level over the dimmer and the colour channels.
+    var canSplitLevel: Bool {
+        channels.contains(.dimmer) && !channels.contains(.dimmerFine)
+            && (channels.contains(.red) || channels.contains(.white))
+    }
     var hasColour: Bool { channels.contains(.red) }
     /// For a known lamp: its model name without the mode, e.g. "BT-Theatre 50WW".
     var lampName: String? {
@@ -66,8 +81,8 @@ struct Profile: Identifiable, Hashable {
 
     /// Real lamps whose DMX charts we know. Shown first in Edit venue.
     static let known: [Profile] = [
-        Profile(id: "bt50ww-1", name: "Briteq BT-Theatre 50WW · 1CH (8b)", channels: [.dimmer]),
-        Profile(id: "bt50ww-2", name: "Briteq BT-Theatre 50WW · 2CH (8b)", channels: [.dimmer, .strobe]),
+        Profile(id: "bt50ww-1", name: "Briteq BT-Theatre 50WW · 1CH (8b)", channels: [.dimmer], sixteenBitMode: "bt50ww-2f"),
+        Profile(id: "bt50ww-2", name: "Briteq BT-Theatre 50WW · 2CH (8b)", channels: [.dimmer, .strobe], sixteenBitMode: "bt50ww-3f"),
         Profile(id: "bt50ww-2f", name: "Briteq BT-Theatre 50WW · 2CH (16b)", channels: [.dimmer, .dimmerFine]),
         Profile(id: "bt50ww-3f", name: "Briteq BT-Theatre 50WW · 3CH (16b)", channels: [.dimmer, .dimmerFine, .strobe]),
         // CH7 Fade/Jump/Sound: 0–50 = plain dimming, so it stays 0. CH8 speed/mic stays 0.
@@ -86,12 +101,21 @@ struct Profile: Identifiable, Hashable {
         Profile(id: "drgbal6", name: "Dimmer + RGB + Amber + Lime (6 ch)", channels: [.dimmer, .red, .green, .blue, .amber, .lime]),
         Profile(id: "dim1", name: "Dimmer only (1 ch)", channels: [.dimmer]),
         Profile(id: "out1", name: "Fog / effect (1 ch)", channels: [.output]),
+        // 16-bit layouts (coarse, then fine)
+        Profile(id: "dim16", name: "Dimmer 16-bit (2 ch)", channels: [.dimmer, .dimmerFine]),
+        Profile(id: "d16rgbw6", name: "Dimmer 16-bit + RGBW (6 ch)",
+                channels: [.dimmer, .dimmerFine, .red, .green, .blue, .white]),
+        Profile(id: "rgbw16-8", name: "RGBW 16-bit (8 ch)",
+                channels: [.red, .redFine, .green, .greenFine, .blue, .blueFine, .white, .whiteFine]),
+        Profile(id: "d16rgbw16-10", name: "Dimmer 16-bit + RGBW 16-bit (10 ch)",
+                channels: [.dimmer, .dimmerFine, .red, .redFine, .green, .greenFine, .blue, .blueFine, .white, .whiteFine]),
+        Profile(id: "out16", name: "Fog / effect 16-bit (2 ch)", channels: [.output, .outputFine]),
     ]
 
     static let all: [Profile] = known + generic
 
     static func find(_ id: String) -> Profile {
-        all.first { $0.id == id } ?? all[3]
+        all.first { $0.id == id } ?? generic.first { $0.id == "drgbw5" }!
     }
 }
 
@@ -105,6 +129,8 @@ struct Fixture: Codable, Identifiable, Equatable {
     var row: String          // which bar it hangs on
     var profileID: String
     var address: Int         // 1...512
+    /// Finer steps on 8-bit lamps: split the level over dimmer and colour channels. On by default.
+    var fineSteps = true
 
     var profile: Profile { Profile.find(profileID) }
     var lastAddress: Int { address + profile.footprint - 1 }
@@ -118,7 +144,7 @@ struct Fixture: Codable, Identifiable, Equatable {
         self.address = address
     }
 
-    enum CodingKeys: String, CodingKey { case id, number, name, row, group, profileID, address }
+    enum CodingKeys: String, CodingKey { case id, number, name, row, group, profileID, address, fineSteps }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -130,6 +156,7 @@ struct Fixture: Codable, Identifiable, Equatable {
             ?? c.decodeIfPresent(String.self, forKey: .group) ?? ""
         profileID = try c.decodeIfPresent(String.self, forKey: .profileID) ?? "drgbw5"
         address = try c.decodeIfPresent(Int.self, forKey: .address) ?? 1
+        fineSteps = try c.decodeIfPresent(Bool.self, forKey: .fineSteps) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -140,6 +167,7 @@ struct Fixture: Codable, Identifiable, Equatable {
         try c.encode(row, forKey: .row)
         try c.encode(profileID, forKey: .profileID)
         try c.encode(address, forKey: .address)
+        try c.encode(fineSteps, forKey: .fineSteps)
     }
 }
 

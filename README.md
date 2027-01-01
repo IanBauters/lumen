@@ -35,3 +35,7 @@ Default MIDI mapping (change it with the slider icon at the top → click a box 
 knobs CC 32–35, faders CC 36–39, buttons CC 40–43, MIDI channel 1.
 
 LED colours (the LED above each fader) are sent as CC 100–111 on MIDI channel 16: per column red, green, blue (0–127). The PBF4 needs a small Grid Editor script to show them; that comes once the controller is here.
+
+## Manual
+
+Read the [user manual](docs/Lumen-manual.md).

@@ -16,8 +16,13 @@ struct MIDIBinding: Codable, Equatable {
     var channel: UInt8
     var number: UInt8
     var isNote: Bool
+    /// Pitch bend: a 14-bit value (16,384 steps) instead of 128. Nil in bindings saved before.
+    var isBend: Bool? = nil
 
-    var label: String { (isNote ? "Note " : "CC ") + "\(number) · ch \(channel + 1)" }
+    var label: String {
+        if isBend == true { return "Pitch bend (14-bit) · ch \(channel + 1)" }
+        return (isNote ? "Note " : "CC ") + "\(number) · ch \(channel + 1)"
+    }
 }
 
 /// MIDI input from the Intech Grid PBF4 (any MIDI source, really), plus LED colour output.
@@ -80,7 +85,12 @@ final class MIDIController {
                 guard status & 0x80 != 0 else { i += 1; continue }
                 let type = status & 0xF0
                 let channel = status & 0x0F
-                if (type == 0xB0 || type == 0x90 || type == 0x80) && i + 2 < bytes.count {
+                if type == 0xE0 && i + 2 < bytes.count {
+                    // Pitch bend: 14-bit, LSB first
+                    let value = Double(Int(bytes[i + 1] & 0x7F) | (Int(bytes[i + 2] & 0x7F) << 7)) / 16383.0
+                    messages.append((MIDIBinding(channel: channel, number: 0, isNote: false, isBend: true), value))
+                    i += 3
+                } else if (type == 0xB0 || type == 0x90 || type == 0x80) && i + 2 < bytes.count {
                     let number = bytes[i + 1]
                     var value = Double(bytes[i + 2]) / 127.0
                     if type == 0x80 { value = 0 }
